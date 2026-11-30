@@ -1,6 +1,7 @@
 import os
 import imaplib
 import json
+from pathlib import Path
 
 from email import policy
 from email.parser import BytesParser
@@ -258,11 +259,22 @@ def analyze_university_emails(emails):
     Envoie les e-mails à Gemini pour analyse et classification.
     """
 
-    api_key = os.getenv("GEMINI_API_KEY")
+    # La clé saisie dans l'écran de première configuration est prioritaire.
+    # Le .env reste accepté pour les installations qui l'utilisent déjà.
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+
+    if not api_key:
+        config_path = Path(__file__).resolve().parent.parent / "config" / "api_keys.json"
+        try:
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            api_key = str(config.get("gemini_api_key", "")).strip()
+        except (OSError, json.JSONDecodeError):
+            api_key = ""
 
     if not api_key:
         raise RuntimeError(
-            "GEMINI_API_KEY est absent du fichier .env."
+            "Clé Gemini absente : renseigne-la dans l'écran de configuration "
+            "ou dans GEMINI_API_KEY du fichier .env."
         )
 
     client = genai.Client(
