@@ -2,8 +2,8 @@ import time
 
 import numpy as np
 import sounddevice as sd
-import openwakeword
 from openwakeword.model import Model
+from openwakeword.utils import download_models
 
 
 class WakeWordDetector:
@@ -23,7 +23,7 @@ class WakeWordDetector:
         print("[WakeWord] Téléchargement/vérification du modèle...")
         # Les modèles pré-entraînés ne sont pas inclus dans le paquet pip.
         # Télécharger uniquement le modèle demandé évite un échec au premier lancement.
-        openwakeword.utils.download_models(model_names=[self.wakeword])
+        download_models(model_names=[self.wakeword])
 
         print("[WakeWord] Chargement du modèle ONNX...")
         self.model = Model(
