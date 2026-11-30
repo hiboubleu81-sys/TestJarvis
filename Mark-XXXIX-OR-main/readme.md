@@ -2,6 +2,8 @@
 
 Assistant vocal local avec interface PyQt6, Gemini Live, détection locale du mot-clé « Hey Jarvis » et outils de contrôle du PC.
 
+Projet original : [MARK XXXIX-OR par FatihMakes](https://github.com/FatihMakes/Mark-XXXIX-OR). Cette copie contient des adaptations et corrections pour le projet personnel JARVIS.
+
 ## Prérequis
 
 - Windows 10 ou 11 (cible principale de cette version)
@@ -23,6 +25,8 @@ py -3.11 -m venv .venv
 python setup.py
 python main.py
 ```
+
+Tu peux aussi double-cliquer sur `install_windows.bat` : il crée l'environnement Python, installe les dépendances, installe Chromium pour Playwright puis lance JARVIS.
 
 Si PowerShell bloque l'activation de l'environnement, exécute dans la même fenêtre :
 
@@ -48,7 +52,7 @@ python -m compileall -q .
 python -c "import PyQt6, sounddevice, openwakeword, google.genai, dotenv; print('Dépendances principales OK')"
 ```
 
-Le premier lancement installe Chromium via Playwright. Si le microphone n'est pas accessible, vérifie les autorisations Windows et le périphérique d'entrée par défaut. Le mot-clé est détecté localement ; Gemini Live ne se connecte qu'après sa détection.
+Le premier lancement installe Chromium via Playwright. Le modèle openWakeWord « hey_jarvis » est téléchargé automatiquement au premier démarrage du détecteur. Si le microphone n'est pas accessible, vérifie les autorisations Windows et le périphérique d'entrée par défaut. Gemini Live ne se connecte qu'après la détection du mot-clé.
 
 ## Configuration e-mail (facultative)
 
@@ -57,3 +61,7 @@ Les fonctions d'e-mail utilisent un fichier `.env` local. Copie `.env.example` v
 ## Limites à connaître
 
 Certaines commandes dépendent de logiciels externes installés sur le PC (navigateur, WhatsApp, Steam, etc.). Les fonctions de messagerie universitaire nécessitent les identifiants IMAP de l'établissement. Une installation réussie ne peut pas garantir l'accès au microphone, aux clés API ou aux services réseau sur tous les ordinateurs.
+
+## Licence et attribution
+
+Le projet amont indique une licence **Creative Commons BY-NC 4.0** (Attribution – Pas d'utilisation commerciale). Consulte [la licence](https://creativecommons.org/licenses/by-nc/4.0/) et respecte les conditions du projet original.
