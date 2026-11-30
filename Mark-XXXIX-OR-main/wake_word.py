@@ -1,13 +1,15 @@
 import time
+
 import numpy as np
 import sounddevice as sd
+import openwakeword
 from openwakeword.model import Model
 
 
 class WakeWordDetector:
     """
     Détecteur local de mot-clé.
-    Gemini n'est jamais utilisé ici.
+    Les modèles et l'inférence restent locaux ; Gemini n'est pas utilisé en veille.
     """
 
     SAMPLE_RATE = 16000
@@ -18,22 +20,22 @@ class WakeWordDetector:
         self.wakeword = wakeword
         self.threshold = threshold
 
-        print("[WakeWord] Chargement du modèle...")
+        print("[WakeWord] Téléchargement/vérification du modèle...")
+        # Les modèles pré-entraînés ne sont pas inclus dans le paquet pip.
+        # Télécharger uniquement le modèle demandé évite un échec au premier lancement.
+        openwakeword.utils.download_models(model_names=[self.wakeword])
 
+        print("[WakeWord] Chargement du modèle ONNX...")
         self.model = Model(
-            wakeword_models=[self.wakeword]
+            wakeword_models=[self.wakeword],
+            inference_framework="onnx",
         )
 
         print(f"[WakeWord] Modèle chargé : {self.wakeword}")
         print(f"[WakeWord] Seuil : {self.threshold}")
 
     def wait_for_wake_word(self):
-        """
-        Attend indéfiniment le wake word.
-
-        Retourne True lorsque "Hey Jarvis" est détecté.
-        """
-
+        """Attend le mot-clé et retourne True lorsqu'il est détecté."""
         detected = False
 
         def callback(indata, frames, time_info, status):
@@ -42,10 +44,9 @@ class WakeWordDetector:
             if status:
                 print(f"[WakeWord] Audio status : {status}")
 
-            audio = indata[:, 0].astype(np.int16)
-
+            audio = indata[:, 0].astype(np.int16, copy=False)
             prediction = self.model.predict(audio)
-            score = prediction.get(self.wakeword, 0)
+            score = float(prediction.get(self.wakeword, 0.0))
 
             if score >= self.threshold:
                 detected = True
@@ -67,6 +68,7 @@ class WakeWordDetector:
             ):
                 while not detected:
                     time.sleep(0.05)
+
             print("[WakeWord] >>> Fermeture du flux microphone.")
 
         except KeyboardInterrupt:
