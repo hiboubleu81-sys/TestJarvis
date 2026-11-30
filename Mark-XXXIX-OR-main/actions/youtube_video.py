@@ -151,13 +151,13 @@ def _get_transcript(video_id: str) -> str | None:
         return None
 
 
-def _summarize_with_claude(transcript: str, video_url: str) -> str:
-    from claude_client import generate as _gen
+def _summarize_with_gemini(transcript: str, video_url: str) -> str:
+    from or_client import client
 
     max_chars = 80000
     truncated = transcript[:max_chars] + ("..." if len(transcript) > max_chars else "")
 
-    return _gen(
+    return client.chat(
         f"Please summarize this YouTube video transcript:\n\n{truncated}",
         system=(
             "You are JARVIS, an AI assistant. "
@@ -166,6 +166,7 @@ def _summarize_with_claude(transcript: str, video_url: str) -> str:
             "Be direct. Address the user as 'sir'. "
             "Match the language of the transcript."
         ),
+        max_tokens=2048,
     )
 
 
@@ -311,7 +312,7 @@ def _handle_summarize(parameters: dict, player, speak) -> str:
         speak("Transcript retrieved. Generating summary now.")
 
     try:
-        summary = _summarize_with_claude(transcript, url)
+        summary = _summarize_with_gemini(transcript, url)
     except Exception as e:
         return f"Summary generation failed, sir: {e}"
 

@@ -1,525 +1,556 @@
-"""
-browser_control.py — Controls the user's actual default browser.
-
-NO Playwright. NO separate browser instance.
-Uses subprocess to open/navigate URLs in the user's real browser,
-and pyautogui for keyboard/mouse control of whatever window is open.
-
-JARVIS controls YOUR browser, not a sandbox.
-"""
-
-import json
+import asyncio
+import threading
+import concurrent.futures
 import platform
 import shutil
 import subprocess
-import sys
-import time
-import re
 from pathlib import Path
-from urllib.parse import quote_plus
+from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeout
+JARVIS_BROWSER_PROFILE = Path.home() / "JarvisBrowserProfile"
 
-try:
-    import pyautogui
-    pyautogui.FAILSAFE = True
-    pyautogui.PAUSE = 0.05
-    _GUI = True
-except ImportError:
-    _GUI = False
-
-try:
-    import pyperclip
-    _CLIP = True
-except ImportError:
-    _CLIP = False
-
-
-def _get_base_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).resolve().parent.parent
-
-_CONFIG_PATH = _get_base_dir() / "config" / "api_keys.json"
-_OS = platform.system()
-
-
-def _load_config() -> dict:
+def _get_default_browser_id() -> str:
+    """Returns raw default browser identifier string for current OS."""
+    system = platform.system()
     try:
-        return json.loads(_CONFIG_PATH.read_text(encoding="utf-8"))
+        if system == "Windows":
+            import winreg
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice"
+            )
+            prog_id = winreg.QueryValueEx(key, "ProgId")[0].lower()
+            winreg.CloseKey(key)
+            return prog_id
+
+        elif system == "Darwin":
+            result = subprocess.run(
+                ["defaults", "read",
+                 "com.apple.LaunchServices/com.apple.launchservices.secure",
+                 "LSHandlers"],
+                capture_output=True, text=True, timeout=5
+            )
+            return result.stdout.lower()
+
+        elif system == "Linux":
+            result = subprocess.run(
+                ["xdg-settings", "get", "default-web-browser"],
+                capture_output=True, text=True, timeout=5
+            )
+            return result.stdout.lower()
+
     except Exception:
-        return {}
+        pass
+
+    return ""
 
 
-def _get_browser_exe(incognito: bool = False) -> tuple[str, list[str]]:
-    """
-    Returns (executable_path, extra_args).
-    Incognito flag adds the appropriate private-mode argument.
-    """
-    cfg     = _load_config()
-    browser = cfg.get("default_browser", "msedge").strip().lower()
-
-    exe_map = {
-        "msedge": "msedge", "edge": "msedge",
-        "chrome": "chrome", "firefox": "firefox",
-        "brave":  "brave",  "opera":   "opera",
-    }
-    exe = exe_map.get(browser, "msedge")
-
-    # Private/incognito flags per browser
-    incognito_flags = {
-        "msedge":  ["--inprivate"],
-        "chrome":  ["--incognito"],
-        "firefox": ["--private-window"],
-        "brave":   ["--incognito"],
-        "opera":   ["--private"],
-    }
-    extra = incognito_flags.get(exe, []) if incognito else []
-
-    # Check PATH first
-    if shutil.which(exe):
-        return exe, extra
-
-    # Hard-coded Windows install paths
-    candidates = {
-        "msedge": [
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        ],
-        "chrome": [
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        ],
-        "firefox": [
-            r"C:\Program Files\Mozilla Firefox\firefox.exe",
-            r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe",
-        ],
-        "brave": [
-            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
-        ],
-    }
-    for path in candidates.get(exe, []):
-        if Path(path).exists():
-            return path, extra
-
-    return "", extra
+_BROWSER_BINARIES = {
+    "Windows": {
+        "opera":   ["opera.exe"],
+        "brave":   ["brave.exe"],
+        "vivaldi": ["vivaldi.exe"],
+        "chrome":  ["chrome.exe"],
+        "firefox": ["firefox.exe"],
+    },
+    "Darwin": {
+        "opera":   ["opera"],
+        "brave":   ["brave browser", "brave"],
+        "vivaldi": ["vivaldi"],
+        "chrome":  ["google chrome", "google-chrome"],
+        "firefox": ["firefox"],
+    },
+    "Linux": {
+        "opera":   ["opera", "opera-stable"],
+        "brave":   ["brave-browser", "brave"],
+        "vivaldi": ["vivaldi-stable", "vivaldi"],
+        "chrome":  ["google-chrome", "google-chrome-stable", "chromium-browser", "chromium"],
+        "firefox": ["firefox"],
+    },
+}
 
 
-def _open_url(url: str, incognito: bool = False, new_tab: bool = False) -> str:
-    """Open a URL in the user's default browser."""
-    if not url.startswith(("http://", "https://", "about:", "file:")):
-        url = "https://" + url
-
-    browser_exe, extra = _get_browser_exe(incognito=incognito)
-    tab_flag = ["--new-tab"] if new_tab and "firefox" not in browser_exe else []
-    print(f"[Browser] Opening {url} | incognito={incognito} | exe={browser_exe or 'default'}")
-
+def _get_opera_executable() -> str | None:
+    if platform.system() != "Windows":
+        return None
     try:
-        if browser_exe:
-            subprocess.Popen(
-                [browser_exe] + extra + tab_flag + [url],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        else:
-            subprocess.Popen(
-                ["cmd", "/c", "start", "", url],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                shell=False,
-            )
-        time.sleep(0.8)
-        mode = " (private)" if incognito else ""
-        return f"Opened{mode}: {url}"
-    except Exception as e:
+        import winreg
+        candidate_keys = [
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\opera.exe",
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\launcher.exe",
+            r"SOFTWARE\Clients\StartMenuInternet\OperaStable\shell\open\command",
+            r"SOFTWARE\Clients\StartMenuInternet\OperaGXStable\shell\open\command",
+        ]
+        for key_path in candidate_keys:
+            for hive in [winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER]:
+                try:
+                    key = winreg.OpenKey(hive, key_path)
+                    val = winreg.QueryValue(key, None)
+                    winreg.CloseKey(key)
+                    exe = val.strip().strip('"').split('"')[0].split(" --")[0].strip()
+                    if exe and Path(exe).exists():
+                        print(f"[Browser] 🔍 Opera found via registry: {exe}")
+                        return exe
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return None
+
+
+def _find_browser_executable(prog_id: str) -> tuple:
+    """
+    Returns (engine_name, exe_path, channel, is_opera).
+    is_opera=True → extra args needed to prevent private-mode launch.
+    """
+    system  = platform.system()
+    os_bins = _BROWSER_BINARIES.get(system, {})
+
+    if any(x in prog_id for x in ["firefox", "mozilla"]):
+        return "firefox", None, None, False
+
+    if "safari" in prog_id:
+        return "webkit", None, None, False
+
+    if "edge" in prog_id:
+        return "chromium", None, "msedge", False
+
+    if "opera" in prog_id:
+        exe = _get_opera_executable()
+        if exe:
+            return "chromium", exe, None, True
+        for binary in os_bins.get("opera", []):
+            path = shutil.which(binary)
+            if path:
+                return "chromium", path, None, True
+
+    browser_patterns = {
+        "brave":   ["brave"],
+        "vivaldi": ["vivaldi"],
+        "chrome":  ["chrome"],
+    }
+    for browser_name, patterns in browser_patterns.items():
+        if not any(p in prog_id for p in patterns):
+            continue
+        binaries = os_bins.get(browser_name, [])
+        for binary in binaries:
+            path = shutil.which(binary)
+            if path:
+                print(f"[Browser] 🔍 Found {browser_name} at: {path}")
+                return "chromium", path, None, False
+
+    if "chrome" in prog_id or not prog_id:
+        return "chromium", None, "chrome", False
+
+    return "chromium", None, None, False
+
+
+class _BrowserThread:
+    def __init__(self):
+        self._loop       = None
+        self._thread     = None
+        self._ready      = threading.Event()
+        self._playwright = None
+        self._browser    = None
+        self._context    = None
+        self._page       = None
+        self._engine_name = "chromium"
+        self._exe_path   = None
+        self._channel    = None
+        self._is_opera   = False
+
+    def start(self):
+        if self._thread and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(
+            target=self._run_loop, daemon=True, name="BrowserThread"
+        )
+        self._thread.start()
+        self._ready.wait(timeout=15)
+
+    def _run_loop(self):
+        self._loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._loop)
+        self._loop.run_until_complete(self._init())
+        self._ready.set()
+        self._loop.run_forever()
+
+    async def _init(self):
+        self._playwright = await async_playwright().start()
+
+    def run(self, coro, timeout: int = 30):
+        if not self._loop:
+            raise RuntimeError("BrowserThread not started.")
+        future = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        return future.result(timeout=timeout)
+
+    # ── Tarayıcı ve sayfa yönetimi ───────────────────────────────────────────
+
+    async def _launch_browser_if_needed(self):
+        """
+        Lance le navigateur avec un profil persistant dédié à Jarvis.
+
+        Le profil conserve :
+        - connexion Google
+        - cookies
+        - sessions
+        - préférences du navigateur
+
+        Jarvis n'utilise pas directement le profil Chrome personnel principal
+        afin d'éviter les conflits de verrouillage de profil.
+        """
+
+        if self._browser and self._browser.is_connected():
+            return
+
+        prog_id = _get_default_browser_id()
+
+        (
+            self._engine_name,
+            self._exe_path,
+            self._channel,
+            self._is_opera
+        ) = _find_browser_executable(prog_id)
+
+        engine = getattr(self._playwright, self._engine_name)
+
+        JARVIS_BROWSER_PROFILE.mkdir(parents=True, exist_ok=True)
+
+        chromium_args = ["--start-maximized"]
+
+        if self._is_opera:
+            chromium_args += [
+                "--disable-features=OperaPrivacyMode",
+                "--no-private",
+            ]
+            print("[Browser] 🎭 Opera detected — disabling private-mode flags")
+
+        launch_kwargs = {
+            "user_data_dir": str(JARVIS_BROWSER_PROFILE),
+            "headless": False,
+        }
+
+        if self._engine_name == "chromium":
+            launch_kwargs["args"] = chromium_args
+
+        if self._exe_path:
+            launch_kwargs["executable_path"] = self._exe_path
+        elif self._channel:
+            launch_kwargs["channel"] = self._channel
+
         try:
-            import webbrowser
-            webbrowser.open(url)
-            return f"Opened: {url}"
-        except Exception as e2:
-            return f"Could not open browser: {e2}"
-
-
-def _open_browser_only(incognito: bool = False) -> str:
-    """Open browser without a URL."""
-    browser_exe, extra = _get_browser_exe(incognito=incognito)
-    try:
-        if browser_exe:
-            subprocess.Popen(
-                [browser_exe] + extra,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+            self._context = await engine.launch_persistent_context(
+                **launch_kwargs
             )
-            time.sleep(0.5)
-            mode = " (private)" if incognito else ""
-            return f"Browser opened{mode}, boss."
-        else:
-            import webbrowser
-            webbrowser.open("about:blank")
-            return "Browser opened, boss."
-    except Exception as e:
-        return f"Could not open browser: {e}"
+
+            # Avec un contexte persistant, Playwright nous donne
+            # directement le contexte navigateur.
+            self._browser = self._context
+
+            print(
+                f"[Browser] ✅ Persistent profile launched "
+                f"({self._engine_name}"
+                f"{' / ' + self._channel if self._channel else ''}"
+                f"{' / ' + self._exe_path if self._exe_path else ''})"
+            )
+
+            print(
+                f"[Browser] 👤 Profile: {JARVIS_BROWSER_PROFILE}"
+            )
+
+        except Exception as e:
+            print(
+                f"[Browser] ⚠️ Persistent launch failed ({e}), "
+                f"falling back to built-in Chromium"
+            )
+
+            self._context = await self._playwright.chromium.launch_persistent_context(
+                user_data_dir=str(JARVIS_BROWSER_PROFILE),
+                headless=False,
+                args=["--start-maximized"],
+            )
+
+            self._browser = self._context
+
+    async def _get_page(self):
+        """
+        Retourne la page persistante de Jarvis.
+
+        Le contexte navigateur est persistant :
+        les cookies et connexions restent disponibles
+        entre les redémarrages de Jarvis.
+        """
+
+        await self._launch_browser_if_needed()
+
+        if self._context is None:
+            raise RuntimeError("Browser context not initialized.")
+
+        if self._page is None or self._page.is_closed():
+            pages = self._context.pages
+
+            if pages:
+                self._page = pages[0]
+            else:
+                self._page = await self._context.new_page()
+
+        return self._page
+
+    async def _go_to(self, url: str) -> str:
+        if not url.startswith("http"):
+            url = "https://" + url
+        page = await self._get_page()
+        try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=15000)
+            return f"Opened: {page.url}"
+        except PlaywrightTimeout:
+            return f"Timeout loading: {url}"
+        except Exception as e:
+            return f"Navigation error: {e}"
+
+    async def _search(self, query: str, engine: str = "google") -> str:
+        engines = {
+            "google":     f"https://www.google.com/search?q={query.replace(' ', '+')}",
+            "bing":       f"https://www.bing.com/search?q={query.replace(' ', '+')}",
+            "duckduckgo": f"https://duckduckgo.com/?q={query.replace(' ', '+')}",
+        }
+        url = engines.get(engine.lower(), engines["google"])
+        return await self._go_to(url)
+
+    async def _click(self, selector=None, text=None) -> str:
+        page = await self._get_page()
+        try:
+            if text:
+                await page.get_by_text(text, exact=False).first.click(timeout=8000)
+                return f"Clicked: '{text}'"
+            elif selector:
+                await page.click(selector, timeout=8000)
+                return f"Clicked: {selector}"
+            return "No selector or text provided."
+        except PlaywrightTimeout:
+            return "Element not found or not clickable."
+        except Exception as e:
+            return f"Click error: {e}"
+
+    async def _type(self, selector=None, text: str = "", clear_first: bool = True) -> str:
+        page = await self._get_page()
+        try:
+            element = page.locator(selector).first if selector else page.locator(":focus")
+            if clear_first:
+                await element.clear()
+            await element.type(text, delay=50)
+            return "Text typed."
+        except Exception as e:
+            return f"Type error: {e}"
+
+    async def _scroll(self, direction: str = "down", amount: int = 500) -> str:
+        page = await self._get_page()
+        try:
+            y = amount if direction == "down" else -amount
+            await page.mouse.wheel(0, y)
+            return f"Scrolled {direction}."
+        except Exception as e:
+            return f"Scroll error: {e}"
+
+    async def _press(self, key: str) -> str:
+        page = await self._get_page()
+        try:
+            await page.keyboard.press(key)
+            return f"Pressed: {key}"
+        except Exception as e:
+            return f"Key error: {e}"
+
+    async def _get_text(self) -> str:
+        page = await self._get_page()
+        try:
+            text = await page.inner_text("body")
+            return text[:4000] if len(text) > 4000 else text
+        except Exception as e:
+            return f"Could not get page text: {e}"
+
+    async def _fill_form(self, fields: dict) -> str:
+        page    = await self._get_page()
+        results = []
+        for selector, value in fields.items():
+            try:
+                el = page.locator(selector).first
+                await el.clear()
+                await el.type(str(value), delay=40)
+                results.append(f"✓ {selector}")
+            except Exception as e:
+                results.append(f"✗ {selector}: {e}")
+        return "Form filled: " + ", ".join(results)
+
+    async def _smart_click(self, description: str) -> str:
+        page       = await self._get_page()
+        desc_lower = description.lower()
+
+        role_hints = {
+            "button":    ["button", "buton", "btn"],
+            "link":      ["link", "bağlantı"],
+            "searchbox": ["search", "arama"],
+            "textbox":   ["input", "field", "alan"],
+        }
+        for role, keywords in role_hints.items():
+            if any(k in desc_lower for k in keywords):
+                try:
+                    await page.get_by_role(role).first.click(timeout=5000)
+                    return f"Clicked ({role}): '{description}'"
+                except Exception:
+                    pass
+
+        try:
+            await page.get_by_text(description, exact=False).first.click(timeout=5000)
+            return f"Clicked (text): '{description}'"
+        except Exception:
+            pass
+
+        try:
+            await page.get_by_placeholder(description, exact=False).first.click(timeout=5000)
+            return f"Clicked (placeholder): '{description}'"
+        except Exception:
+            pass
+
+        return f"Could not find: '{description}'"
+
+    async def _smart_type(self, description: str, text: str) -> str:
+        page = await self._get_page()
+
+        for method, locator in [
+            ("placeholder", page.get_by_placeholder(description, exact=False)),
+            ("label",       page.get_by_label(description, exact=False)),
+            ("role",        page.get_by_role("textbox")),
+        ]:
+            try:
+                el = locator.first
+                await el.clear()
+                await el.type(text, delay=50)
+                return f"Typed into ({method}): '{description}'"
+            except Exception:
+                continue
+
+        return f"Could not find input: '{description}'"
+
+    async def _close_browser(self) -> str:
+        if self._browser:
+            await self._browser.close()
+            self._browser = None
+            self._context = None
+            self._page    = None
+
+        if self._playwright:
+            await self._playwright.stop()
+            self._playwright = None
+
+        return "Browser closed."
 
 
-def _search_web(query: str, engine: str = "google", incognito: bool = False) -> str:
-    """Open a web search in the default browser."""
-    q = quote_plus(query)
-    engines = {
-        "google":     f"https://www.google.com/search?q={q}",
-        "bing":       f"https://www.bing.com/search?q={q}",
-        "duckduckgo": f"https://duckduckgo.com/?q={q}",
-        "youtube":    f"https://www.youtube.com/results?search_query={q}",
-        "amazon":     f"https://www.amazon.com/s?k={q}",
-        "reddit":     f"https://www.reddit.com/search/?q={q}",
-        "twitter":    f"https://twitter.com/search?q={q}",
-        "wikipedia":  f"https://en.wikipedia.org/w/index.php?search={q}",
-    }
-    url = engines.get(engine.lower(), engines["google"])
-    return _open_url(url, incognito=incognito)
+# ── Singleton browser thread ─────────────────────────────────────────────────
+
+_bt         = _BrowserThread()
+_bt_started = False
+_bt_lock    = threading.Lock()
 
 
-def _navigate_current(url: str) -> str:
-    """Navigate the currently focused browser window to a URL using Ctrl+L."""
-    if not url.startswith(("http://", "https://")):
-        url = "https://" + url
-
-    if not _GUI:
-        return _open_url(url)
-
-    try:
-        pyautogui.hotkey("ctrl", "l")
-        time.sleep(0.35)
-        pyautogui.hotkey("ctrl", "a")
-        if _CLIP:
-            pyperclip.copy(url)
-            pyautogui.hotkey("ctrl", "v")
-        else:
-            pyautogui.write(url, interval=0.02)
-        time.sleep(0.2)
-        pyautogui.press("enter")
-        time.sleep(0.8)
-        return f"Navigated to: {url}"
-    except Exception:
-        return _open_url(url)
+def _ensure_started():
+    global _bt_started
+    with _bt_lock:
+        if not _bt_started:
+            _bt.start()
+            _bt_started = True
 
 
-def _new_tab(url: str = "") -> str:
-    if not _GUI:
-        return _open_url(url) if url else "pyautogui not available."
-    try:
-        pyautogui.hotkey("ctrl", "t")
-        time.sleep(0.4)
-        if url:
-            return _navigate_current(url)
-        return "New tab opened."
-    except Exception as e:
-        return f"New tab error: {e}"
-
-
-def _close_tab() -> str:
-    if not _GUI:
-        return "pyautogui not available."
-    pyautogui.hotkey("ctrl", "w")
-    return "Tab closed."
-
-
-def _go_back() -> str:
-    if not _GUI:
-        return "pyautogui not available."
-    pyautogui.hotkey("alt", "left")
-    return "Went back."
-
-
-def _go_forward() -> str:
-    if not _GUI:
-        return "pyautogui not available."
-    pyautogui.hotkey("alt", "right")
-    return "Went forward."
-
-
-def _refresh() -> str:
-    if not _GUI:
-        return "pyautogui not available."
-    pyautogui.press("f5")
-    return "Page refreshed."
-
-
-def _scroll_page(direction: str = "down", amount: int = 500) -> str:
-    if not _GUI:
-        return "pyautogui not available."
-    try:
-        scroll = -amount if direction == "down" else amount
-        pyautogui.scroll(scroll)
-        return f"Scrolled {direction}."
-    except Exception as e:
-        return f"Scroll error: {e}"
-
-
-def _type_in_browser(text: str) -> str:
-    if not _GUI:
-        return "pyautogui not available."
-    try:
-        if _CLIP:
-            pyperclip.copy(text)
-            pyautogui.hotkey("ctrl", "v")
-        else:
-            pyautogui.write(text, interval=0.03)
-        return f"Typed: {text[:60]}"
-    except Exception as e:
-        return f"Type error: {e}"
-
-
-def _press_key(key: str) -> str:
-    if not _GUI:
-        return "pyautogui not available."
-    try:
-        pyautogui.press(key)
-        return f"Pressed: {key}"
-    except Exception as e:
-        return f"Key error: {e}"
-
-
-def _zoom(direction: str = "in") -> str:
-    if not _GUI:
-        return "pyautogui not available."
-    key = "equal" if direction == "in" else "minus"
-    pyautogui.hotkey("ctrl", key)
-    return f"Zoomed {direction}."
-
-
-def _find_in_page(text: str) -> str:
-    if not _GUI:
-        return "pyautogui not available."
-    pyautogui.hotkey("ctrl", "f")
-    time.sleep(0.3)
-    if _CLIP:
-        pyperclip.copy(text)
-        pyautogui.hotkey("ctrl", "v")
-    else:
-        pyautogui.write(text, interval=0.03)
-    return f"Searching page for: {text}"
-
-
-def _bookmark_page() -> str:
-    if not _GUI:
-        return "pyautogui not available."
-    pyautogui.hotkey("ctrl", "d")
-    time.sleep(0.3)
-    pyautogui.press("enter")
-    return "Page bookmarked."
-
-
-def _open_downloads() -> str:
-    if not _GUI:
-        return "pyautogui not available."
-    pyautogui.hotkey("ctrl", "j")
-    return "Downloads opened."
-
-
-def _open_history() -> str:
-    if not _GUI:
-        return "pyautogui not available."
-    pyautogui.hotkey("ctrl", "h")
-    return "History opened."
-
-
-def _open_settings() -> str:
-    """Open browser settings page."""
-    cfg     = _load_config()
-    browser = cfg.get("default_browser", "msedge").strip().lower()
-    urls = {
-        "msedge":  "edge://settings",
-        "edge":    "edge://settings",
-        "chrome":  "chrome://settings",
-        "firefox": "about:preferences",
-        "brave":   "brave://settings",
-    }
-    url = urls.get(browser, "edge://settings")
-    return _open_url(url)
-
-
-def _mute_tab() -> str:
-    """Mute/unmute current tab (Chrome/Edge only)."""
-    # There's no universal keyboard shortcut; focus the tab bar area is platform-specific.
-    # Best we can do is inform the user.
-    return "To mute a tab, right-click the tab and select 'Mute tab', boss."
-
-
-def _get_page_text() -> str:
-    """Copy all visible text from the current page via Ctrl+A, Ctrl+C."""
-    if not _GUI:
-        return "pyautogui not available."
-    try:
-        pyautogui.hotkey("ctrl", "a")
-        time.sleep(0.3)
-        pyautogui.hotkey("ctrl", "c")
-        time.sleep(0.4)
-        if _CLIP:
-            text = pyperclip.paste()
-            return text[:2000] if text else "Nothing copied from page."
-        return "Text copied to clipboard (pyperclip unavailable to read)."
-    except Exception as e:
-        return f"Get text error: {e}"
-
-
-def _screenshot_page() -> str:
-    """Take a full-page screenshot using the browser."""
-    if not _GUI:
-        return "pyautogui not available."
-    # Use browser's built-in screenshot if available (Edge/Chrome: F12 → DevTools)
-    # Simplest cross-browser method: pyautogui screenshot
-    try:
-        import pyautogui as _pg
-        from pathlib import Path as _P
-        import datetime
-        ts   = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        path = _P.home() / "Desktop" / f"browser_screenshot_{ts}.png"
-        _pg.screenshot(str(path))
-        return f"Screenshot saved: {path}"
-    except Exception as e:
-        return f"Screenshot failed: {e}"
-
-
-# ── Public API ────────────────────────────────────────────────────────────────
+# ── Public API ───────────────────────────────────────────────────────────────
 
 def browser_control(
-    parameters: dict,
+    parameters:     dict,
     response=None,
     player=None,
-    session_memory=None,
+    session_memory=None
 ) -> str:
     """
-    Controls the user's actual default browser.
-    No Playwright — subprocess for URLs, pyautogui for interaction.
+    Browser controller — auto-detects and uses system default browser.
+    Always reuses the existing browser window/page; never opens incognito.
 
-    actions:
-        open / go_to / navigate  — open a URL (add incognito=true for private)
-        open_browser             — just open the browser (no URL)
-        search                   — search in browser (engine: google/bing/youtube/etc.)
-        navigate_current         — navigate current window to URL
-        new_tab                  — open new tab (+ optional URL)
-        close_tab                — close current tab
-        scroll                   — scroll the page (direction: up/down)
-        click                    — Ctrl+F search on page for text
-        type                     — type text into focused input
-        back / forward           — browser navigation
-        refresh / reload         — reload page
-        press                    — press a keyboard key
-        zoom_in / zoom_out       — browser zoom
-        find                     — Ctrl+F in-page search
-        bookmark                 — bookmark current page
-        downloads                — open downloads
-        history                  — open history
-        settings                 — open browser settings
-        get_text                 — copy all page text
-        screenshot               — screenshot current page
+    parameters:
+        action      : go_to | search | click | type | scroll | fill_form |
+                      smart_click | smart_type | get_text | press | close
+        url         : URL for go_to
+        query       : search query
+        engine      : google | bing | duckduckgo (default: google)
+        selector    : CSS selector for click/type
+        text        : text to click or type
+        description : element description for smart_click/smart_type
+        direction   : up | down for scroll
+        amount      : scroll amount in pixels (default: 500)
+        key         : key name for press (e.g. Enter, Escape, Tab)
+        fields      : {selector: value} dict for fill_form
+        clear_first : bool, clear input before typing (default: True)
     """
-    params   = parameters or {}
-    action   = params.get("action", "").lower().strip()
-    url      = params.get("url", "").strip()
-    query    = params.get("query", "").strip()
-    incognito = bool(params.get("incognito", False))
+    _ensure_started()
 
-    result = "Unknown browser action."
+    action = (parameters or {}).get("action", "").lower().strip()
+    result = "Unknown action."
 
     try:
-        # ── URL / navigate actions ─────────────────────────────────────────
-        if action in ("go_to", "open", "navigate", "visit"):
-            if url:
-                result = _open_url(url, incognito=incognito)
-            elif query:
-                # If query looks like a URL, open it directly
-                if re.match(r"^(https?://|www\.)", query) or "." in query.split()[0]:
-                    result = _open_url(query, incognito=incognito)
-                else:
-                    result = _search_web(query, incognito=incognito)
-            else:
-                result = _open_browser_only(incognito=incognito)
-
-        elif action == "open_browser":
-            result = _open_browser_only(incognito=incognito)
+        if action == "go_to":
+            result = _bt.run(_bt._go_to(parameters.get("url", "")))
 
         elif action == "search":
-            q      = query or params.get("text", "")
-            engine = params.get("engine", "google")
-            result = _search_web(q, engine=engine, incognito=incognito) if q \
-                     else "No search query provided."
-
-        elif action == "navigate_current":
-            result = _navigate_current(url or query)
-
-        elif action == "new_tab":
-            result = _new_tab(url)
-
-        elif action == "close_tab":
-            result = _close_tab()
-
-        elif action == "scroll":
-            result = _scroll_page(
-                params.get("direction", "down"),
-                int(params.get("amount", 500))
-            )
+            result = _bt.run(_bt._search(
+                parameters.get("query", ""),
+                parameters.get("engine", "google"),
+            ))
 
         elif action == "click":
-            text = params.get("text") or params.get("selector") or query
-            result = _find_in_page(text) if text else "No click target."
+            result = _bt.run(_bt._click(
+                selector=parameters.get("selector"),
+                text=parameters.get("text"),
+            ))
 
         elif action == "type":
-            result = _type_in_browser(params.get("text", "") or query)
+            result = _bt.run(_bt._type(
+                selector=parameters.get("selector"),
+                text=parameters.get("text", ""),
+                clear_first=parameters.get("clear_first", True),
+            ))
 
-        elif action == "back":
-            result = _go_back()
+        elif action == "scroll":
+            result = _bt.run(_bt._scroll(
+                direction=parameters.get("direction", "down"),
+                amount=parameters.get("amount", 500),
+            ))
 
-        elif action == "forward":
-            result = _go_forward()
+        elif action == "fill_form":
+            result = _bt.run(_bt._fill_form(parameters.get("fields", {})))
 
-        elif action in ("refresh", "reload"):
-            result = _refresh()
+        elif action == "smart_click":
+            result = _bt.run(_bt._smart_click(parameters.get("description", "")))
+
+        elif action == "smart_type":
+            result = _bt.run(_bt._smart_type(
+                parameters.get("description", ""),
+                parameters.get("text", ""),
+            ))
+
+        elif action == "get_text":
+            result = _bt.run(_bt._get_text())
 
         elif action == "press":
-            result = _press_key(params.get("key", "enter"))
+            result = _bt.run(_bt._press(parameters.get("key", "Enter")))
 
-        elif action in ("zoom_in", "zoom in"):
-            result = _zoom("in")
-
-        elif action in ("zoom_out", "zoom out"):
-            result = _zoom("out")
-
-        elif action == "find":
-            text = params.get("text", "") or query
-            result = _find_in_page(text) if text else "No search text."
-
-        elif action == "bookmark":
-            result = _bookmark_page()
-
-        elif action == "downloads":
-            result = _open_downloads()
-
-        elif action == "history":
-            result = _open_history()
-
-        elif action == "settings":
-            result = _open_settings()
-
-        elif action in ("get_text", "read_page"):
-            result = _get_page_text()
-
-        elif action == "screenshot":
-            result = _screenshot_page()
+        elif action == "close":
+            result = _bt.run(_bt._close_browser())
 
         else:
-            # Treat unknown action as a URL if it looks like one
-            if re.match(r"^(https?://|www\.)", action) or ("." in action and " " not in action):
-                result = _open_url(action, incognito=incognito)
-            elif action:
-                # Last resort — try as a Google search
-                result = _search_web(action, incognito=incognito)
-            else:
-                result = "No action or URL provided."
+            result = f"Unknown action: {action}"
 
+    except concurrent.futures.TimeoutError:
+        result = "Browser action timed out."
     except Exception as e:
         result = f"Browser error: {e}"
 
-    print(f"[Browser] {result[:100]}")
+    print(f"[Browser] {result[:80]}")
     if player:
-        player.write_log(f"[Browser] {result[:60]}")
+        player.write_log(f"[browser] {result[:60]}")
 
     return result

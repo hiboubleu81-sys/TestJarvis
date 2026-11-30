@@ -93,10 +93,9 @@ desktop_control
   path: string (optional)
   task: string (optional)
 
-video_search
-  action: "play" | "search_all" | "summarize" | "trending" | "open_channel" (required)
-  query: string (for play/search_all)
-  platform: "youtube" | "tiktok" | "instagram" | "twitter" | "reddit" | "facebook" | "twitch" | "vimeo" (default: youtube)
+youtube_video
+  action: "play" | "summarize" | "trending" (required)
+  query: string (for play)
 
 weather_report
   city: string (required)
@@ -173,16 +172,28 @@ OUTPUT — return ONLY valid JSON, no markdown, no explanation, no code blocks:
 """
 
 
+def _get_api_key() -> str:
+    with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)["gemini_api_key"]
+
+
 def create_plan(goal: str, context: str = "") -> dict:
-    from claude_client import generate as _gen
+    import google.generativeai as genai
+
+    genai.configure(api_key=_get_api_key())
+    model = genai.GenerativeModel(
+        model_name="gemini-2.5-flash-lite",
+        system_instruction=PLANNER_PROMPT
+    )
 
     user_input = f"Goal: {goal}"
     if context:
         user_input += f"\n\nContext: {context}"
 
     try:
-        text = _gen(user_input, system=PLANNER_PROMPT, model="gemini-2.5-flash-lite")
-        text = re.sub(r"```(?:json)?", "", text).strip().rstrip("`").strip()
+        response = model.generate_content(user_input)
+        text     = response.text.strip()
+        text     = re.sub(r"```(?:json)?", "", text).strip().rstrip("`").strip()
 
         plan = json.loads(text)
 
@@ -227,7 +238,13 @@ def _fallback_plan(goal: str) -> dict:
 
 
 def replan(goal: str, completed_steps: list, failed_step: dict, error: str) -> dict:
-    from claude_client import generate as _gen
+    import google.generativeai as genai
+
+    genai.configure(api_key=_get_api_key())
+    model = genai.GenerativeModel(
+        model_name="gemini-2.5-flash",
+        system_instruction=PLANNER_PROMPT
+    )
 
     completed_summary = "\n".join(
         f"  - Step {s['step']} ({s['tool']}): DONE" for s in completed_steps
@@ -244,9 +261,10 @@ Error: {error}
 Create a REVISED plan for the remaining work only. Do not repeat completed steps."""
 
     try:
-        text = _gen(prompt, system=PLANNER_PROMPT, model="gemini-2.5-flash")
-        text = re.sub(r"```(?:json)?", "", text).strip().rstrip("`").strip()
-        plan = json.loads(text)
+        response = model.generate_content(prompt)
+        text     = response.text.strip()
+        text     = re.sub(r"```(?:json)?", "", text).strip().rstrip("`").strip()
+        plan     = json.loads(text)
 
         for step in plan.get("steps", []):
             if step.get("tool") == "generated_code":

@@ -24,10 +24,10 @@ API_CONFIG_PATH = BASE_DIR / "config" / "api_keys.json"
 
 def _get_api_key() -> str:
     with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)["claude_api_key"]
+        return json.load(f)["gemini_api_key"]
 
 def _run_generated_code(description: str, speak: Callable | None = None) -> str:
-    from claude_client import generate as _gen
+    import google.generativeai as genai
 
     if speak:
         speak("Writing custom code for this task, sir.")
@@ -46,25 +46,28 @@ def _run_generated_code(description: str, speak: Callable | None = None) -> str:
         except Exception:
             pass
 
-    system = (
-        "You are an expert Python developer. "
-        "Write clean, complete, working Python code. "
-        "Use standard library + common packages. "
-        "Install missing packages with subprocess + pip if needed. "
-        "Return ONLY the Python code. No explanation, no markdown, no backticks.\n\n"
-        f"SYSTEM PATHS:\n"
-        f"  Desktop   = r'{desktop}'\n"
-        f"  Downloads = r'{downloads}'\n"
-        f"  Documents = r'{documents}'\n"
-        f"  Home      = r'{home}'\n"
+    genai.configure(api_key=_get_api_key())
+    model = genai.GenerativeModel(
+        model_name="gemini-2.5-flash",
+        system_instruction=(
+            "You are an expert Python developer. "
+            "Write clean, complete, working Python code. "
+            "Use standard library + common packages. "
+            "Install missing packages with subprocess + pip if needed. "
+            "Return ONLY the Python code. No explanation, no markdown, no backticks.\n\n"
+            f"SYSTEM PATHS:\n"
+            f"  Desktop   = r'{desktop}'\n"
+            f"  Downloads = r'{downloads}'\n"
+            f"  Documents = r'{documents}'\n"
+            f"  Home      = r'{home}'\n"
+        )
     )
 
     try:
-        code = _gen(
-            f"Write Python code to accomplish this task:\n\n{description}",
-            system=system,
-            model="gemini-2.5-flash",
+        response = model.generate_content(
+            f"Write Python code to accomplish this task:\n\n{description}"
         )
+        code = response.text.strip()
         code = re.sub(r"```(?:python)?", "", code).strip().rstrip("`").strip()
 
         with tempfile.NamedTemporaryFile(
@@ -125,14 +128,16 @@ def _inject_context(params: dict, tool: str, step_results: dict, goal: str = "")
 
     return params
 def _detect_language(text: str) -> str:
-    from claude_client import generate as _gen
+    import google.generativeai as genai
+    genai.configure(api_key=_get_api_key())
+    model = genai.GenerativeModel("gemini-2.5-flash-lite")
     try:
-        return _gen(
+        response = model.generate_content(
             f"What language is this text written in? "
             f"Reply with ONLY the language name in English (e.g. Turkish, English, French).\n\n"
-            f"Text: {text[:200]}",
-            model="gemini-2.5-flash-lite",
-        ).strip()
+            f"Text: {text[:200]}"
+        )
+        return response.text.strip()
     except Exception:
         return "English"
 
@@ -141,20 +146,25 @@ def _translate_to_goal_language(content: str, goal: str) -> str:
     if not goal:
         return content
     try:
-        from claude_client import generate as _gen
+        import google.generativeai as genai
+        genai.configure(api_key=_get_api_key())
+        model = genai.GenerativeModel("gemini-2.5-flash")
+
         target_lang = _detect_language(goal)
         print(f"[Executor] 🌐 Translating to: {target_lang}")
-        translated = _gen(
+
+        prompt = (
+            f"You are a professional translator. "
             f"Translate the following text into {target_lang}.\n"
             f"IMPORTANT:\n"
             f"- Translate EVERYTHING, leave nothing in English\n"
             f"- Keep all facts, numbers, and data intact\n"
             f"- Keep the structure and formatting\n"
             f"- Output ONLY the translated text, nothing else\n\n"
-            f"Text to translate:\n{content[:4000]}",
-            system="You are a professional translator.",
-            model="gemini-2.5-flash",
+            f"Text to translate:\n{content[:4000]}"
         )
+        response = model.generate_content(prompt)
+        translated = response.text.strip()
         print(f"[Executor] ✅ Translation done ({target_lang})")
         return translated
     except Exception as e:
@@ -181,6 +191,10 @@ def _call_tool(tool: str, parameters: dict, speak: Callable | None) -> str:
         from actions.file_controller import file_controller
         return file_controller(parameters=parameters, player=None) or "Done."
 
+    elif tool == "cmd_control":
+        from actions.cmd_control import cmd_control
+        return cmd_control(parameters=parameters, player=None) or "Done."
+
     elif tool == "code_helper":
         from actions.code_helper import code_helper
         return code_helper(parameters=parameters, player=None, speak=speak) or "Done."
@@ -202,9 +216,9 @@ def _call_tool(tool: str, parameters: dict, speak: Callable | None) -> str:
         from actions.reminder import reminder
         return reminder(parameters=parameters, player=None) or "Done."
 
-    elif tool == "video_search":
-        from actions.video_search import video_search
-        return video_search(parameters=parameters, player=None) or "Done."
+    elif tool == "youtube_video":
+        from actions.youtube_video import youtube_video
+        return youtube_video(parameters=parameters, player=None) or "Done."
 
     elif tool == "weather_report":
         from actions.weather_report import weather_action
@@ -228,12 +242,8 @@ def _call_tool(tool: str, parameters: dict, speak: Callable | None) -> str:
             raise ValueError("generated_code requires a 'description' parameter.")
         return _run_generated_code(description, speak=speak)
 
-    elif tool == "transport_finder":
-        from actions.transport_finder import transport_finder
-        return transport_finder(parameters=parameters, player=None, speak=speak) or "Done."
-
     elif tool == "flight_finder":
-        from actions.transport_finder import flight_finder
+        from actions.flight_finder import flight_finder
         return flight_finder(parameters=parameters, player=None, speak=speak) or "Done."
 
     else:
@@ -371,14 +381,18 @@ class AgentExecutor:
     def _summarize(self, goal: str, completed_steps: list, speak: Callable | None) -> str:
         fallback = f"All done, sir. Completed {len(completed_steps)} steps for: {goal[:60]}."
         try:
-            from claude_client import generate as _gen
+            import google.generativeai as genai
+            genai.configure(api_key=_get_api_key())
+            model     = genai.GenerativeModel(model_name="gemini-2.5-flash-lite")
             steps_str = "\n".join(f"- {s.get('description', '')}" for s in completed_steps)
-            summary = _gen(
-                f'User goal: "{goal}"\nCompleted steps:\n{steps_str}\n\n'
+            prompt    = (
+                f'User goal: "{goal}"\n'
+                f"Completed steps:\n{steps_str}\n\n"
                 "Write a single natural sentence summarizing what was accomplished. "
-                "Address the user as 'sir'. Be direct and positive.",
-                model="gemini-2.5-flash-lite",
-            ).strip()
+                "Address the user as 'sir'. Be direct and positive."
+            )
+            response = model.generate_content(prompt)
+            summary  = response.text.strip()
             if speak: speak(summary)
             return summary
         except Exception:

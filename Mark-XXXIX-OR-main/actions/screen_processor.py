@@ -10,6 +10,8 @@ import threading
 import cv2
 import mss
 import mss.tools
+import sounddevice as sd
+import numpy as np
 from pathlib import Path
 
 try:
@@ -18,7 +20,8 @@ try:
 except ImportError:
     _PIL_OK = False
 
-from openai import OpenAI
+from google import genai
+from google.genai import types
 
 def get_base_dir():
     if getattr(sys, "frozen", False):
@@ -28,13 +31,14 @@ def get_base_dir():
 BASE_DIR        = get_base_dir()
 API_CONFIG_PATH = BASE_DIR / "config" / "api_keys.json"
 
-# NVIDIA NIM — vision-capable model
-NVIDIA_BASE_URL    = "https://integrate.api.nvidia.com/v1"
-NVIDIA_VISION_MODEL = "meta/llama-3.2-11b-vision-instruct"
+LIVE_MODEL          = "models/gemini-2.5-flash-native-audio-preview-12-2025"
+CHANNELS            = 1
+RECEIVE_SAMPLE_RATE = 24000
+CHUNK_SIZE          = 1024
 
-IMG_MAX_W = 1280   # higher res for better finger detection
-IMG_MAX_H = 720
-JPEG_Q    = 75     # better quality -- was 55 which could produce artifacts
+IMG_MAX_W = 640
+IMG_MAX_H = 360
+JPEG_Q    = 55
 
 SYSTEM_PROMPT = (
     "You are JARVIS from Iron Man movies. "
@@ -50,14 +54,13 @@ SYSTEM_PROMPT = (
 def _get_api_key() -> str:
     try:
         with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
-            cfg = json.load(f)
-        # NVIDIA key is required for vision — Claude key won't work on NVIDIA endpoint
-        key = cfg.get("nvidia_api_key", "").strip()
+            keys = json.load(f)
+        key = keys.get("gemini_api_key", "")
         if not key:
-            raise ValueError("No nvidia_api_key found in config/api_keys.json")
+            raise ValueError("gemini_api_key not found")
         return key
     except Exception as e:
-        raise RuntimeError(f"Could not load NVIDIA API key: {e}")
+        raise RuntimeError(f"Could not load API key: {e}")
 
 
 def _get_camera_index() -> int:
@@ -145,11 +148,14 @@ def _capture_camera() -> bytes:
 class _LiveSession:
 
     def __init__(self):
-        self._loop:    asyncio.AbstractEventLoop | None = None
-        self._thread:  threading.Thread | None          = None
-        self._ready:   threading.Event                  = threading.Event()
-        self._player                                    = None
-        self._client:  OpenAI | None                   = None
+        self._loop:      asyncio.AbstractEventLoop | None = None
+        self._thread:    threading.Thread | None          = None
+        self._session                                     = None
+        self._out_queue: asyncio.Queue | None             = None
+        self._audio_in:  asyncio.Queue | None             = None
+        self._ready:     threading.Event                  = threading.Event()
+        self._player                                      = None
+        self._send_lock: asyncio.Lock | None              = None
 
     def start(self, player=None):
         if self._thread and self._thread.is_alive():
@@ -162,70 +168,128 @@ class _LiveSession:
         ok = self._ready.wait(timeout=20)
         if not ok:
             raise RuntimeError("Vision session did not start within 20s.")
-        print("[ScreenProcess] ✅ Vision session ready")
+        print("[ScreenProcess] ✅ Vision session ready (no mic)")
 
     def _run_loop(self):
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
+        self._loop.run_until_complete(self._main())
+
+    async def _main(self):
+        self._out_queue = asyncio.Queue(maxsize=30)
+        self._audio_in  = asyncio.Queue()
+        self._send_lock = asyncio.Lock()
+
+        client = genai.Client(
+            api_key=_get_api_key(),
+            http_options={"api_version": "v1beta"}
+        )
+
+        config = types.LiveConnectConfig(
+            response_modalities=["AUDIO"],
+            output_audio_transcription={},
+            system_instruction=SYSTEM_PROMPT,
+            speech_config=types.SpeechConfig(
+                voice_config=types.VoiceConfig(
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                        voice_name="Charon"
+                    )
+                )
+            ),
+        )
+
+        while True:
+            try:
+                print("[ScreenProcess] 🔌 Vision session connecting...")
+                async with client.aio.live.connect(model=LIVE_MODEL, config=config) as session:
+                    self._session = session
+                    self._ready.set()
+                    print("[ScreenProcess] ✅ Vision session connected")
+                    async with asyncio.TaskGroup() as tg:
+                        tg.create_task(self._send_loop())
+                        tg.create_task(self._recv_loop())
+                        tg.create_task(self._play_loop())
+            except Exception as e:
+                print(f"[ScreenProcess] ⚠️ Disconnected: {e} — reconnecting...")
+                self._session = None
+                self._ready.clear()
+                await asyncio.sleep(2)
+                self._ready.set()
+
+    async def _send_loop(self):
+        while True:
+            item = await self._out_queue.get()
+            if self._session:
+                image_bytes, mime_type, user_text = item
+                try:
+                    b64 = base64.b64encode(image_bytes).decode("utf-8")
+                    await self._session.send_client_content(
+                        turns={
+                            "parts": [
+                                {"inline_data": {"mime_type": mime_type, "data": b64}},
+                                {"text": user_text}
+                            ]
+                        },
+                        turn_complete=True
+                    )
+                    print("[ScreenProcess] ✅ Image sent")
+                except Exception as e:
+                    print(f"[ScreenProcess] ⚠️ Send error: {e}")
+
+    async def _recv_loop(self):
+        transcript_buf: list[str] = []
         try:
-            self._client = OpenAI(
-                base_url=NVIDIA_BASE_URL,
-                api_key=_get_api_key(),
-            )
-            self._ready.set()
-            print("[ScreenProcess] ✅ NVIDIA NIM vision session connected")
+            async for response in self._session.receive():
+                if response.data:
+                    await self._audio_in.put(response.data)
+                sc = response.server_content
+                if not sc:
+                    continue
+                if sc.output_transcription and sc.output_transcription.text:
+                    chunk = sc.output_transcription.text.strip()
+                    if chunk:
+                        transcript_buf.append(chunk)
+                if sc.turn_complete:
+                    if transcript_buf and self._player:
+                        full = re.sub(r'\s+', ' ', " ".join(transcript_buf)).strip()
+                        if full:
+                            self._player.write_log(f"Jarvis: {full}")
+                            print(f"[ScreenProcess] 💬 {full}")
+                    transcript_buf = []
+        except Exception as e:
+            print(f"[ScreenProcess] ⚠️ Recv error: {e}")
+            transcript_buf = []
+            await asyncio.sleep(0.3)
+
+    async def _play_loop(self):
+        stream = sd.RawOutputStream(
+            samplerate=RECEIVE_SAMPLE_RATE,
+            channels=CHANNELS,
+            dtype="int16",
+            blocksize=CHUNK_SIZE,
+        )
+        stream.start()
+        try:
             while True:
-                time.sleep(0.5)
+                chunk = await self._audio_in.get()
+                await asyncio.to_thread(stream.write, chunk)
         except Exception as e:
-            print(f"[ScreenProcess] ⚠️ Error: {e}")
-            self._ready.set()
+            print(f"[ScreenProcess] ❌ Play error: {e}")
+            raise
+        finally:
+            stream.stop()
+            stream.close()
 
-    def analyze(self, image_bytes: bytes, mime_type: str, user_text: str) -> str:
-        """Analyze image using NVIDIA NIM vision model. Returns the analysis text."""
-        if not self._client:
-            print("[ScreenProcess] Client not ready")
-            return "Vision system not ready, boss."
-
-        try:
-            b64 = base64.b64encode(image_bytes).decode("utf-8")
-
-            response = self._client.chat.completions.create(
-                model=NVIDIA_VISION_MODEL,
-                max_tokens=300,
-                temperature=0.2,
-                messages=[
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": user_text},
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": f"data:{mime_type};base64,{b64}"
-                                },
-                            },
-                        ],
-                    },
-                ],
-            )
-
-            result = (response.choices[0].message.content or "").strip()
-            if result:
-                if self._player:
-                    self._player.write_log(f"Jarvis: {result}")
-                print(f"[ScreenProcess] {result}")
-            print("[ScreenProcess] Analysis complete")
-            return result or "I could not analyze the image, boss."
-
-        except Exception as e:
-            print(f"[ScreenProcess] Analysis error: {e}")
-            if self._player:
-                self._player.write_log(f"Vision error: {e}")
-            return f"Vision analysis failed, boss: {e}"
+    def analyze(self, image_bytes: bytes, mime_type: str, user_text: str):
+        if not self._loop:
+            return
+        asyncio.run_coroutine_threadsafe(
+            self._out_queue.put((image_bytes, mime_type, user_text)),
+            self._loop
+        )
 
     def is_ready(self) -> bool:
-        return self._client is not None
+        return self._session is not None
 
 
 _live       = _LiveSession()
@@ -248,75 +312,42 @@ def screen_process(
     response:       str | None = None,
     player=None,
     session_memory=None,
-) -> str:
+) -> bool:
     user_text = (parameters or {}).get("text") or (parameters or {}).get("user_text", "")
     user_text = (user_text or "").strip()
     if not user_text:
         print("[ScreenProcess] ⚠️ No user_text provided.")
-        return "Please tell me what you want me to analyze, boss."
+        return False
 
     angle = (parameters or {}).get("angle", "screen").lower().strip()
     print(f"[ScreenProcess] angle={angle!r}  text={user_text!r}")
 
-    # Capture image
+    _ensure_started(player=player)
+
     try:
         if angle == "camera":
             image_bytes = _capture_camera()
             mime_type   = "image/jpeg"
-            print(f"[ScreenProcess] 📷 Camera captured — {len(image_bytes)} bytes")
+            print("[ScreenProcess] 📷 Camera captured")
         else:
             image_bytes = _capture_screenshot()
             mime_type   = "image/jpeg" if _PIL_OK else "image/png"
-            print(f"[ScreenProcess] 🖥️ Screen captured — {len(image_bytes)} bytes")
+            print("[ScreenProcess] 🖥️ Screen captured")
     except Exception as e:
         import traceback; traceback.print_exc()
-        msg = f"Could not capture {'camera' if angle == 'camera' else 'screen'}, boss: {e}"
-        print(f"[ScreenProcess] ❌ {msg}")
-        if player:
-            player.write_log(f"Vision error: {e}")
-        return msg
+        print(f"[ScreenProcess] ❌ Capture error: {e}")
+        return False
 
-    # Call NVIDIA vision API directly (no background thread needed)
-    try:
-        api_key = _get_api_key()
-        client  = OpenAI(base_url=NVIDIA_BASE_URL, api_key=api_key)
-        b64     = base64.b64encode(image_bytes).decode("utf-8")
-
-        response_obj = client.chat.completions.create(
-            model=NVIDIA_VISION_MODEL,
-            max_tokens=300,
-            temperature=0.2,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text",      "text": user_text},
-                        {"type": "image_url", "image_url": {
-                            "url": f"data:{mime_type};base64,{b64}"
-                        }},
-                    ],
-                },
-            ],
-        )
-
-        result = (response_obj.choices[0].message.content or "").strip()
-        if result:
-            print(f"[ScreenProcess] ✅ {result}")
-            if player:
-                player.write_log(f"Jarvis: {result}")
-        return result or "I could not analyze the image, boss."
-
-    except Exception as e:
-        print(f"[ScreenProcess] Analysis error: {e}")
-        if player:
-            player.write_log(f"Vision error: {e}")
-        return f"Vision analysis failed, boss: {e}"
+    print(f"[ScreenProcess] 📦 {len(image_bytes)} bytes → sending")
+    _live.analyze(image_bytes, mime_type, user_text)
+    return True
 
 
 def warmup_session(player=None):
-    """No-op — kept for compatibility."""
-    pass
+    try:
+        _ensure_started(player=player)
+    except Exception as e:
+        print(f"[ScreenProcess] ⚠️ Warmup error: {e}")
 
 
 if __name__ == "__main__":

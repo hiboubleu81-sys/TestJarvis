@@ -5,19 +5,12 @@ import json
 import time
 import subprocess
 import threading
+import winreg
 from pathlib import Path
 from datetime import datetime
 
-# winreg is Windows-only
-if sys.platform == "win32":
-    import winreg
-else:
-    winreg = None
-
 
 def _find_steam_path() -> Path | None:
-    if winreg is None:
-        return None
     registry_keys = [
         (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam"),
         (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam"),
@@ -44,8 +37,6 @@ def _find_steam_path() -> Path | None:
 
 
 def _find_epic_path() -> Path | None:
-    if winreg is None:
-        return None
     registry_keys = [
         (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\EpicGames\EpicGamesLauncher"),
         (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\EpicGames\EpicGamesLauncher"),
@@ -788,32 +779,36 @@ def game_updater(parameters: dict, player=None, speak=None) -> str:
                                              kwargs={"steam_path": steam_path, "speak": speak},
                                              daemon=True).start()
                             msg += " Auto-shutdown enabled."
-                        if player: player.write_log(f"[GameUpdater] Installing: {game_name}")
-                        results.append(msg)
+                        if player: player.write_log(f"[GameUpdater] {msg[:100]}")
+                        if speak: speak(msg)
+                        return msg
                     else:
-                        msg = _update_steam_games(steam_path, game_name=game_name)
-                        if shutdown:
-                            threading.Thread(target=_watch_and_shutdown,
-                                             kwargs={"steam_path": steam_path, "speak": speak},
-                                             daemon=True).start()
-                            msg += " Auto-shutdown enabled."
-                        if player: player.write_log(f"[GameUpdater] Updating: {game_name}")
-                        results.append(msg)
+                        results.append(f"Steam: {_update_steam_games(steam_path, game_name=game_name)}")
                 else:
-                    msg = _update_steam_games(steam_path, game_name=None)
-                    if player: player.write_log("[GameUpdater] Updating all Steam games")
-                    results.append(msg)
+                    if action == "install":
+                        results.append("Steam: Please specify a game name to install.")
+                    else:
+                        results.append(f"Steam: {_update_steam_games(steam_path)}")
+
+                if shutdown:
+                    threading.Thread(target=_watch_and_shutdown,
+                                     kwargs={"steam_path": steam_path, "speak": speak},
+                                     daemon=True).start()
+                    results.append("Auto-shutdown enabled.")
 
         if platform in ("epic", "both"):
             epic_path = _find_epic_path()
-            if not epic_path:
-                results.append("Epic: Not installed.")
+            if epic_path:
+                results.append(f"Epic: {_update_epic_games(epic_path, game_name=game_name)}")
             else:
-                msg = _update_epic_games(epic_path, game_name=game_name)
-                if player: player.write_log("[GameUpdater] Epic update triggered")
-                results.append(msg)
+                results.append("Epic: Not installed.")
 
-    return " ".join(results) if results else "No action taken."
+        output = " | ".join(results) or "Nothing to do."
+        if player: player.write_log(f"[GameUpdater] {output[:100]}")
+        if speak: speak(output)
+        return output
+
+    return f"Unknown action: '{action}'."
 
 
 if __name__ == "__main__":

@@ -81,18 +81,20 @@ def volume_set(value: int):
     value = max(0, min(100, int(value)))
     if _OS == "Windows":
         try:
-            from pycaw.pycaw import AudioUtilities
-            speakers = AudioUtilities.GetSpeakers()
-            vol = speakers.EndpointVolume
-            if vol is not None:
-                vol.SetMasterVolumeLevelScalar(value / 100.0, None)
-                return
+            import math
+            from ctypes import cast, POINTER
+            from comtypes import CLSCTX_ALL
+            from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+            devices   = AudioUtilities.GetSpeakers()
+            interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+            vol       = cast(interface, POINTER(IAudioEndpointVolume))
+            vol_db    = -65.25 if value == 0 else max(-65.25, 20 * math.log10(value / 100))
+            vol.SetMasterVolumeLevel(vol_db, None)
+            return
         except Exception as e:
-            print(f"[Settings] pycaw volume_set failed: {e}")
-            # Keypress fallback
-            if _PYAUTOGUI:
-                pyautogui.press("volumemute")
-                pyautogui.press("volumemute")
+            print(f"[Settings] pycaw failed, using keypress fallback: {e}")
+            pyautogui.press("volumemute")
+            pyautogui.press("volumemute")
     elif _OS == "Darwin":
         subprocess.run(["osascript", "-e", f"set volume output volume {value}"],
             capture_output=True)
@@ -108,20 +110,28 @@ def brightness_up():
             'tell application "System Events" to key code 144'],
             capture_output=True)
     elif _OS == "Linux":
-        if subprocess.run(["which", "brightnessctl"], capture_output=True).returncode == 0:
+        if subprocess.run(["which", "brightnessctl"],
+                capture_output=True).returncode == 0:
             subprocess.run(["brightnessctl", "set", "+10%"], capture_output=True)
+        else:
+            subprocess.run(
+                'xrandr --output $(xrandr | grep " connected" | head -1 | cut -d " " -f1)'
+                ' --brightness $(python3 -c "import subprocess; '
+                'b=float(subprocess.check_output([\"xrandr\",\"--verbose\"]).decode()'
+                '.split(\"Brightness:\")[1].split()[0]); print(min(1.0,b+0.1))")',
+                shell=True, capture_output=True
+            )
     else:
         try:
-            import screen_brightness_control as sbc
-            cur = sbc.get_brightness(display=0)[0]
-            sbc.set_brightness(min(100, cur + 10), display=0)
-        except ImportError:
             subprocess.run(
                 ["powershell", "-Command",
                  "(Get-WmiObject -Namespace root/wmi -Class WmiMonitorBrightnessMethods)"
-                 ".WmiSetBrightness(1, [math]::Min(100,"
-                 "(Get-WmiObject -Namespace root/wmi -Class WmiMonitorBrightness).CurrentBrightness+10))"],
-                capture_output=True, timeout=5)
+                 ".WmiSetBrightness(1, [math]::Min(100, "
+                 "(Get-WmiObject -Namespace root/wmi -Class WmiMonitorBrightness).CurrentBrightness + 10))"],
+                capture_output=True, timeout=5
+            )
+        except Exception as e:
+            print(f"[Settings] Brightness up failed on Windows: {e}")
 
 def brightness_down():
     if _OS == "Darwin":
@@ -129,110 +139,28 @@ def brightness_down():
             'tell application "System Events" to key code 145'],
             capture_output=True)
     elif _OS == "Linux":
-        if subprocess.run(["which", "brightnessctl"], capture_output=True).returncode == 0:
+        if subprocess.run(["which", "brightnessctl"],
+                capture_output=True).returncode == 0:
             subprocess.run(["brightnessctl", "set", "10%-"], capture_output=True)
+        else:
+            subprocess.run(
+                'xrandr --output $(xrandr | grep " connected" | head -1 | cut -d " " -f1)'
+                ' --brightness $(python3 -c "import subprocess; '
+                'b=float(subprocess.check_output([\"xrandr\",\"--verbose\"]).decode()'
+                '.split(\"Brightness:\")[1].split()[0]); print(max(0.1,b-0.1))")',
+                shell=True, capture_output=True
+            )
     else:
         try:
-            import screen_brightness_control as sbc
-            cur = sbc.get_brightness(display=0)[0]
-            sbc.set_brightness(max(0, cur - 10), display=0)
-        except ImportError:
             subprocess.run(
                 ["powershell", "-Command",
                  "(Get-WmiObject -Namespace root/wmi -Class WmiMonitorBrightnessMethods)"
-                 ".WmiSetBrightness(1, [math]::Max(0,"
-                 "(Get-WmiObject -Namespace root/wmi -Class WmiMonitorBrightness).CurrentBrightness-10))"],
-                capture_output=True, timeout=5)
-
-def brightness_set(value: int):
-    """Set brightness to exact level 0-100."""
-    value = max(0, min(100, int(value)))
-    if _OS == "Darwin":
-        # Approximate via osascript brightness keys
-        brightness_up() if value > 50 else brightness_down()
-    elif _OS == "Linux":
-        if subprocess.run(["which", "brightnessctl"], capture_output=True).returncode == 0:
-            subprocess.run(["brightnessctl", "set", f"{value}%"], capture_output=True)
-    else:
-        try:
-            import screen_brightness_control as sbc
-            sbc.set_brightness(value, display=0)
-        except ImportError:
-            subprocess.run(
-                ["powershell", "-Command",
-                 f"(Get-WmiObject -Namespace root/wmi -Class WmiMonitorBrightnessMethods)"
-                 f".WmiSetBrightness(1,{value})"],
-                capture_output=True, timeout=5)
-
-def get_brightness() -> int:
-    """Get current brightness level 0-100."""
-    try:
-        import screen_brightness_control as sbc
-        return sbc.get_brightness(display=0)[0]
-    except Exception:
-        pass
-    try:
-        r = subprocess.run(
-            ["powershell", "-Command",
-             "(Get-WmiObject -Namespace root/wmi -Class WmiMonitorBrightness).CurrentBrightness"],
-            capture_output=True, text=True, timeout=5)
-        return int(r.stdout.strip())
-    except Exception:
-        return -1
-
-def get_volume() -> int:
-    """Get current volume level 0-100."""
-    if _OS == "Windows":
-        try:
-            from pycaw.pycaw import AudioUtilities
-            speakers = AudioUtilities.GetSpeakers()
-            # pycaw >= 0.3: EndpointVolume is a direct property
-            vol = speakers.EndpointVolume
-            if vol is not None:
-                scalar = vol.GetMasterVolumeLevelScalar()
-                return int(round(scalar * 100))
+                 ".WmiSetBrightness(1, [math]::Max(0, "
+                 "(Get-WmiObject -Namespace root/wmi -Class WmiMonitorBrightness).CurrentBrightness - 10))"],
+                capture_output=True, timeout=5
+            )
         except Exception as e:
-            print(f"[Settings] get_volume failed: {e}")
-        return -1
-    return -1
-
-
-def get_device_info() -> str:
-    """Return a concise spoken device info summary."""
-    try:
-        import psutil, socket
-        cpu    = psutil.cpu_percent(interval=0.5)
-        mem    = psutil.virtual_memory()
-        disk   = psutil.disk_usage("C:\\") if _OS == "Windows" else psutil.disk_usage("/")
-        from datetime import datetime
-        uptime = datetime.now() - datetime.fromtimestamp(psutil.boot_time())
-        hours, rem = divmod(int(uptime.total_seconds()), 3600)
-        minutes    = rem // 60
-        uptime_str = f"{hours}h {minutes}m" if hours else f"{minutes}m"
-
-        try:
-            ip = socket.gethostbyname(socket.gethostname())
-        except Exception:
-            ip = "unknown"
-
-        import platform as _pl
-        proc = _pl.processor() or _pl.machine() or "unknown"
-        # Shorten long processor strings
-        if len(proc) > 50:
-            proc = proc[:50]
-
-        summary = (
-            f"OS: {_pl.system()} {_pl.release()}. "
-            f"CPU: {cpu:.0f}% usage. "
-            f"RAM: {mem.used/1e9:.1f} GB used of {mem.total/1e9:.1f} GB ({mem.percent:.0f}%). "
-            f"Disk C: {disk.used/1e9:.0f} GB used of {disk.total/1e9:.0f} GB ({disk.percent:.0f}%). "
-            f"Uptime: {uptime_str}. "
-            f"IP: {ip}."
-        )
-        print(f"[Settings] Device info: {summary}")
-        return summary
-    except Exception as e:
-        return f"Could not retrieve device info: {e}"
+            print(f"[Settings] Brightness down failed on Windows: {e}")
 
 def close_app():
     if _OS == "Darwin": pyautogui.hotkey("command", "q")
@@ -423,35 +351,16 @@ def type_text(text: str, press_enter_after: bool = False):
         pyautogui.press("enter")
 
 def take_screenshot():
-    """Silent screenshot — saves directly to Desktop/Screenshots folder."""
-    import datetime
-    try:
-        from PIL import ImageGrab
-        ts  = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        out = Path.home() / "Desktop" / f"screenshot_{ts}.png"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        img = ImageGrab.grab()
-        img.save(str(out))
-        print(f"[Settings] Screenshot saved: {out}")
-        return str(out)
-    except ImportError:
-        pass
-    # Fallback: use mss
-    try:
-        import mss, mss.tools
-        ts  = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        out = Path.home() / "Desktop" / f"screenshot_{ts}.png"
-        with mss.mss() as sct:
-            shot = sct.grab(sct.monitors[1])
-            mss.tools.to_png(shot.rgb, shot.size, output=str(out))
-        print(f"[Settings] Screenshot saved: {out}")
-        return str(out)
-    except Exception:
-        pass
-    # Last fallback: Win32 hotkey (opens Snip overlay)
-    if _PYAUTOGUI:
+    if _OS == "Windows":
         pyautogui.hotkey("win", "shift", "s")
-    return "Screenshot captured."
+    elif _OS == "Darwin":
+        pyautogui.hotkey("command", "shift", "3")
+    else:
+        for cmd in [["scrot"], ["gnome-screenshot"], ["import", "-window", "root", "screenshot.png"]]:
+            if subprocess.run(["which", cmd[0]], capture_output=True).returncode == 0:
+                subprocess.Popen(cmd)
+                return
+        pyautogui.hotkey("ctrl", "print_screen")
 
 def lock_screen():
     if _OS == "Windows":
@@ -539,167 +448,32 @@ def dark_mode():
         except Exception as e:
             print(f"[Settings] dark_mode Linux failed: {e}")
 
-def wifi_on():
-    """Enable WiFi on Windows."""
-    if _OS == "Windows":
-        try:
-            result = subprocess.run(["netsh", "interface", "show", "interface"],
-                capture_output=True, text=True, timeout=5)
-            wifi_name = "Wi-Fi"
-            for line in result.stdout.splitlines():
-                if any(x in line for x in ["Wi-Fi", "Wireless", "WiFi", "wlan"]):
-                    parts = line.split()
-                    if len(parts) >= 4:
-                        wifi_name = " ".join(parts[3:]); break
-            subprocess.run(["netsh", "interface", "set", "interface", wifi_name, "enable"],
-                capture_output=True, timeout=8)
-            return "WiFi enabled."
-        except Exception as e:
-            return f"Could not enable WiFi: {e}"
-    toggle_wifi()
-    return "WiFi toggled."
-
-
-def wifi_off():
-    """Disable WiFi on Windows."""
-    if _OS == "Windows":
-        try:
-            result = subprocess.run(["netsh", "interface", "show", "interface"],
-                capture_output=True, text=True, timeout=5)
-            wifi_name = "Wi-Fi"
-            for line in result.stdout.splitlines():
-                if any(x in line for x in ["Wi-Fi", "Wireless", "WiFi", "wlan"]):
-                    parts = line.split()
-                    if len(parts) >= 4:
-                        wifi_name = " ".join(parts[3:]); break
-            subprocess.run(["netsh", "interface", "set", "interface", wifi_name, "disable"],
-                capture_output=True, timeout=8)
-            return "WiFi disabled."
-        except Exception as e:
-            return f"Could not disable WiFi: {e}"
-    toggle_wifi()
-    return "WiFi toggled."
-
-
-def get_battery_level() -> str:
-    """Get current battery level and charging status."""
-    try:
-        import psutil
-        battery = psutil.sensors_battery()
-        if battery is None:
-            return "No battery detected (desktop PC)."
-        pct    = int(battery.percent)
-        status = "charging" if battery.power_plugged else "discharging"
-        secs   = battery.secsleft
-        if secs > 0 and secs != psutil.POWER_TIME_UNLIMITED:
-            h, m = divmod(int(secs) // 60, 60)
-            time_str = f", {h}h {m}m remaining" if h else f", {m}m remaining"
-        else:
-            time_str = ""
-        return f"Battery: {pct}% ({status}{time_str})."
-    except Exception as e:
-        return f"Could not get battery level: {e}"
-
-
-def sleep_computer():
-    """Put the computer to sleep."""
-    if _OS == "Windows":
-        try:
-            subprocess.run(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"],
-                capture_output=True, timeout=5)
-        except Exception as e:
-            print(f"[Settings] sleep_computer failed: {e}")
-    elif _OS == "Darwin":
-        subprocess.run(["pmset", "sleepnow"], capture_output=True)
-    else:
-        subprocess.run(["systemctl", "suspend"], capture_output=True)
-
-
-def hibernate_computer():
-    """Hibernate the computer."""
-    if _OS == "Windows":
-        subprocess.run(["shutdown", "/h"], capture_output=True)
-    elif _OS == "Darwin":
-        subprocess.run(["pmset", "sleepnow"], capture_output=True)
-    else:
-        subprocess.run(["systemctl", "hibernate"], capture_output=True)
-
-
-def cancel_shutdown():
-    """Cancel a pending shutdown or restart."""
-    if _OS == "Windows":
-        subprocess.run(["shutdown", "/a"], capture_output=True)
-    elif _OS == "Darwin":
-        pass  # macOS doesn't have easy cancel
-    else:
-        subprocess.run(["shutdown", "-c"], capture_output=True)
-
-
-def get_wifi_status() -> str:
-    """Get current WiFi connection status and SSID."""
-    if _OS == "Windows":
-        try:
-            result = subprocess.run(["netsh", "wlan", "show", "interfaces"],
-                capture_output=True, text=True, timeout=5)
-            lines = result.stdout
-            ssid_match = re.search(r"SSID\s*:\s*(.+)", lines)
-            state_match = re.search(r"State\s*:\s*(.+)", lines)
-            if ssid_match and state_match:
-                return f"WiFi: {state_match.group(1).strip()} — SSID: {ssid_match.group(1).strip()}"
-            return "WiFi: disconnected or no adapter found."
-        except Exception as e:
-            return f"Could not get WiFi status: {e}"
-    return "WiFi status check not supported on this OS."
-
-
 def toggle_wifi():
     if _OS == "Darwin":
         iface = _get_macos_wifi_interface()
         result = subprocess.run(
             ["networksetup", "-getairportpower", iface],
-            capture_output=True, text=True, timeout=5
+            capture_output=True, text=True
         )
         state = "off" if "On" in result.stdout else "on"
         subprocess.run(["networksetup", "-setairportpower", iface, state],
-            capture_output=True, timeout=5)
+            capture_output=True)
     elif _OS == "Windows":
         try:
-            # Find the actual WiFi adapter name dynamically
-            result = subprocess.run(
-                ["netsh", "interface", "show", "interface"],
-                capture_output=True, text=True, timeout=5
+            subprocess.run(
+                ["powershell", "-Command",
+                 "$adapter = Get-NetAdapter | Where-Object {$_.PhysicalMediaType -eq 'Native 802.11'};"
+                 "if ($adapter.Status -eq 'Up') { Disable-NetAdapter -Name $adapter.Name -Confirm:$false }"
+                 "else { Enable-NetAdapter -Name $adapter.Name -Confirm:$false }"],
+                capture_output=True, timeout=10
             )
-            # Find WiFi adapter name (look for "Wireless" or "Wi-Fi" type)
-            wifi_name = None
-            for line in result.stdout.splitlines():
-                if any(x in line for x in ["Wi-Fi", "Wireless", "WiFi", "wlan"]):
-                    parts = line.split()
-                    if len(parts) >= 4:
-                        wifi_name = " ".join(parts[3:])
-                        break
-            if not wifi_name:
-                wifi_name = "Wi-Fi"  # default fallback
-
-            # Check current state
-            status_result = subprocess.run(
-                ["netsh", "interface", "show", "interface", wifi_name],
-                capture_output=True, text=True, timeout=5
-            )
-            if "Enabled" in status_result.stdout or "Connected" in status_result.stdout:
-                subprocess.run(["netsh", "interface", "set", "interface", wifi_name, "disable"],
-                    capture_output=True, timeout=8)
-            else:
-                subprocess.run(["netsh", "interface", "set", "interface", wifi_name, "enable"],
-                    capture_output=True, timeout=8)
         except Exception as e:
-            print(f"[Settings] toggle_wifi failed: {e}")
+            print(f"[Settings] toggle_wifi Windows failed: {e}")
     else:
         try:
-            result = subprocess.run(["nmcli", "radio", "wifi"],
-                capture_output=True, text=True, timeout=5)
+            result = subprocess.run(["nmcli", "radio", "wifi"], capture_output=True, text=True)
             state  = "off" if "enabled" in result.stdout else "on"
-            subprocess.run(["nmcli", "radio", "wifi", state],
-                capture_output=True, timeout=5)
+            subprocess.run(["nmcli", "radio", "wifi", state], capture_output=True)
         except Exception as e:
             print(f"[Settings] toggle_wifi Linux failed: {e}")
 
@@ -731,7 +505,6 @@ ACTION_MAP: dict[str, callable] = {
     "toggle_mute":         volume_mute,
     "brightness_up":       brightness_up,
     "brightness_down":     brightness_down,
-    "brightness_set":      lambda: None,   # handled specially in dispatcher
     "sleep_display":       sleep_display,
     "screen_off":          sleep_display,
     "pause_video":         pause_video,
@@ -782,13 +555,6 @@ ACTION_MAP: dict[str, callable] = {
     "open_run":            open_run,
     "dark_mode":           dark_mode,
     "toggle_wifi":         toggle_wifi,
-    "wifi_on":             wifi_on,
-    "wifi_off":            wifi_off,
-    "wifi_enable":         wifi_on,
-    "wifi_disable":        wifi_off,
-    "sleep":               sleep_computer,
-    "hibernate":           hibernate_computer,
-    "cancel_shutdown":     cancel_shutdown,
     "restart":             restart_computer,
     "shutdown":            shutdown_computer,
 }
@@ -797,20 +563,25 @@ _DANGEROUS_ACTIONS = {"restart", "shutdown"}
 
 
 def _detect_action(description: str) -> dict:
-    from claude_client import generate_json as _gen_json
+    from or_client import client
 
     available = ", ".join(sorted(ACTION_MAP.keys())) + \
                 ", volume_set, type_text, press_key, reload_n"
-    prompt = f"""User command (any language): "{description}"
+
+    prompt = f"""You are an intent detector for a computer control assistant.
+The user issued a command (possibly in any language): "{description}"
 Available actions: {available}
-Return ONLY valid JSON: {{"action": "action_name", "value": null_or_value}}
+Return ONLY a valid JSON object: {{"action": "action_name", "value": null_or_value}}
 Rules:
-- volume_set: value is integer 0-100
-- type_text: value is exact text to type
-- press_key: value is key name e.g. "f5"
-- reload_n: value is integer"""
+- For volume_set: value is an integer 0-100.
+- For type_text: value is the exact text to type.
+- For press_key: value is the key name (e.g. "f5", "tab", "enter").
+- For reload_n: value is an integer.
+- Return ONLY the JSON, no explanation, no markdown."""
+
     try:
-        return _gen_json(prompt)
+        raw  = client.chat_json(prompt, system="Return only valid JSON. No extra text.")
+        return raw
     except Exception as e:
         print(f"[Settings] Intent detection failed: {e}")
         return {"action": description.lower().replace(" ", "_"), "value": None}
@@ -859,42 +630,6 @@ def computer_settings(
         except Exception as e:
             return f"Could not set volume: {e}"
 
-    if action == "brightness_set":
-        try:
-            brightness_set(int(value or 50))
-            return f"Brightness set to {value}%."
-        except Exception as e:
-            return f"Could not set brightness: {e}"
-
-    if action in ("get_volume", "volume_level", "current_volume"):
-        vol = get_volume()
-        return f"Volume is at {vol}%." if vol >= 0 else "Could not read volume level."
-
-    if action in ("get_brightness", "brightness_level", "current_brightness"):
-        br = get_brightness()
-        return f"Brightness is at {br}%." if br >= 0 else "Could not read brightness level."
-
-    if action in ("device_info", "get_device_info", "system_info", "pc_info", "computer_info"):
-        return get_device_info()
-
-    if action in ("battery", "battery_level", "get_battery", "battery_status"):
-        return get_battery_level()
-
-    if action in ("wifi_status", "get_wifi", "wifi_info", "wifi"):
-        return get_wifi_status()
-
-    if action in ("sleep", "suspend"):
-        sleep_computer()
-        return "Putting computer to sleep, boss."
-
-    if action in ("hibernate",):
-        hibernate_computer()
-        return "Hibernating computer, boss."
-
-    if action in ("cancel_shutdown", "abort_shutdown", "cancel_restart"):
-        cancel_shutdown()
-        return "Shutdown cancelled, boss."
-
     if action in ("type_text", "write_on_screen", "type", "write"):
         text = str(value or params.get("text", "")).strip()
         if not text:
@@ -930,10 +665,7 @@ def computer_settings(
         return f"Unknown action: '{raw_action}'."
 
     try:
-        result = func()
-        # Return the function's result if it returned a string, otherwise generic done
-        if isinstance(result, str) and result:
-            return result
+        func()
         return f"Done: {action}."
     except Exception as e:
         print(f"[Settings] Action failed ({action}): {e}")

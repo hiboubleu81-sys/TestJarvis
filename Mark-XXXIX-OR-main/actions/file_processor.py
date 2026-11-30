@@ -1,4 +1,4 @@
-﻿"""
+"""
 file_processor.py — JARVIS Universal File Processor
 
 Supported types:
@@ -18,7 +18,6 @@ Supported types:
 
 import os
 import re
-import sys
 import json
 import shutil
 import subprocess
@@ -26,36 +25,18 @@ import tempfile
 from pathlib import Path
 from datetime import datetime
 
-def _claude_client():
-    from claude_client import generate as _gen
-    # Return a simple namespace that mimics the old .generate_content() interface
-    class _Compat:
-        def generate_content(self, prompt_or_list):
-            if isinstance(prompt_or_list, list):
-                # [text_prompt, PIL.Image] or [text_prompt, {mime_type, data}]
-                text_parts = []
-                img_bytes = None
-                mime = "image/png"
-                for p in prompt_or_list:
-                    if isinstance(p, str):
-                        text_parts.append(p)
-                    elif hasattr(p, "tobytes"):          # PIL Image
-                        import io
-                        buf = io.BytesIO()
-                        p.save(buf, format="PNG")
-                        img_bytes = buf.getvalue()
-                    elif isinstance(p, dict) and "data" in p:
-                        img_bytes = p["data"]
-                        mime = p.get("mime_type", "image/png")
-                prompt = "\n".join(text_parts)
-                resp_text = _gen(prompt, image_bytes=img_bytes, mime_type=mime)
-            else:
-                resp_text = _gen(str(prompt_or_list))
+import google.generativeai as genai
 
-            class _Resp:
-                def __init__(self, t): self.text = t
-            return _Resp(resp_text)
-    return _Compat()
+
+def _get_api_key() -> str:
+    config_path = Path(__file__).resolve().parent.parent / "config" / "api_keys.json"
+    with open(config_path, "r", encoding="utf-8") as f:
+        return json.load(f)["gemini_api_key"]
+
+
+def _gemini_client():
+    genai.configure(api_key=_get_api_key())
+    return genai.GenerativeModel("gemini-2.5-flash")
 
 
 def _detect_type(path: Path) -> str:
@@ -106,7 +87,7 @@ def _process_image(path: Path, action: str, params: dict, speak=None) -> str:
 
     if action in ("describe", "ocr", "analyze", "read", "extract_text"):
         try:
-            model  = _claude_client()
+            model  = _gemini_client()
             img    = Image.open(path)
             prompt = {
                 "describe": "Describe this image in detail.",
@@ -226,7 +207,7 @@ def _process_pdf(path: Path, action: str, params: dict, speak=None) -> str:
             "reformat":       f"Reformat this text cleanly with proper structure:\n\n{text}",
         }
         try:
-            model    = _claude_client()
+            model    = _gemini_client()
             response = model.generate_content(prompt_map.get(action, f"Analyze:\n\n{text}"))
             result   = response.text.strip()
             if len(result) > 600 and params.get("save", True):
@@ -311,12 +292,12 @@ def _process_text_doc(path: Path, file_type: str, action: str,
     }
 
     if action not in prompt_map:
-        original_action = action
-        action      = "custom"
-        instruction = params.get("instruction", "") or original_action
+
+        action  = "custom"
+        instruction = action
 
     try:
-        model    = _claude_client()
+        model    = _gemini_client()
         response = model.generate_content(prompt_map[action])
         result   = response.text.strip()
         if len(result) > 600 and params.get("save", True):
@@ -363,7 +344,7 @@ def _process_data(path: Path, file_type: str, action: str,
                    f"Rows: {len(df)}\nPreview:\n{preview}\n\n"
                    f"Give insights, patterns, and notable findings.")
         try:
-            model    = _claude_client()
+            model    = _gemini_client()
             response = model.generate_content(prompt)
             return response.text.strip()
         except Exception as e:
@@ -417,7 +398,7 @@ def _process_data(path: Path, file_type: str, action: str,
 
     preview = df.head(30).to_string()
     try:
-        model    = _claude_client()
+        model    = _gemini_client()
         response = model.generate_content(
             f"Task: {action}\nDataset ({len(df)} rows, cols: {list(df.columns)}):\n{preview}"
         )
@@ -448,7 +429,7 @@ def _process_json(path: Path, action: str, params: dict, speak=None) -> str:
         if params.get("instruction"):
             prompt = f"{params['instruction']}\n\nJSON data:\n{preview}"
         try:
-            model    = _claude_client()
+            model    = _gemini_client()
             response = model.generate_content(prompt)
             return response.text.strip()
         except Exception as e:
@@ -477,7 +458,7 @@ def _process_code(path: Path, action: str, params: dict, speak=None) -> str:
         if ext == "py":
             try:
                 result = subprocess.run(
-                    [sys.executable, str(path)],
+                    ["python", str(path)],
                     capture_output=True, text=True, timeout=30
                 )
                 out = result.stdout or result.stderr
@@ -512,7 +493,7 @@ def _process_code(path: Path, action: str, params: dict, speak=None) -> str:
         prompt = prompt_map[action]
 
     try:
-        model    = _claude_client()
+        model    = _gemini_client()
         response = model.generate_content(prompt)
         result   = response.text.strip()
 
@@ -525,45 +506,6 @@ def _process_code(path: Path, action: str, params: dict, speak=None) -> str:
         return result
     except Exception as e:
         return f"AI processing failed: {e}"
-
-def _process_xml(path: Path, action: str, params: dict, speak=None) -> str:
-    """Process XML files — parse, validate, summarize, or extract."""
-    action = action or "analyze"
-    try:
-        import xml.etree.ElementTree as ET
-        content = path.read_text(encoding="utf-8", errors="ignore")
-        ET.fromstring(content)   # validate it's well-formed XML
-        is_valid = True
-    except Exception:
-        is_valid = False
-        content  = path.read_text(encoding="utf-8", errors="ignore")
-
-    if action == "validate":
-        return f"{'Valid' if is_valid else 'Invalid'} XML. Size: {_file_size_str(path)}"
-
-    if action == "extract_text":
-        try:
-            import xml.etree.ElementTree as ET
-            root = ET.fromstring(content)
-            texts = [elem.text.strip() for elem in root.iter() if elem.text and elem.text.strip()]
-            out = _output_path(path, "extracted", ".txt")
-            out.write_text("\n".join(texts), encoding="utf-8")
-            return f"Text extracted from XML. Saved: {out.name}"
-        except Exception as e:
-            return f"XML extract failed: {e}"
-
-    # For summarize/analyze — use AI on the content
-    preview = content[:8000]
-    prompt  = f"Task: {action} this XML data:\n{preview}"
-    if params.get("instruction"):
-        prompt = f"{params['instruction']}\n\nXML:\n{preview}"
-    try:
-        model    = _claude_client()
-        response = model.generate_content(prompt)
-        return response.text.strip()
-    except Exception as e:
-        return f"AI processing failed: {e}"
-
 
 def _process_audio(path: Path, action: str, params: dict, speak=None) -> str:
     action = action or "transcribe"
@@ -584,45 +526,26 @@ def _process_audio(path: Path, action: str, params: dict, speak=None) -> str:
             return f"Info failed: {e}"
 
     if action == "transcribe":
-        # Use ElevenLabs Scribe for audio transcription (correct endpoint, not image vision)
         try:
-            from pathlib import Path as _P
-            import json as _json
-            _cfg = _json.load(open(_P(__file__).resolve().parent.parent / "config" / "api_keys.json", encoding="utf-8"))
-            el_key = _cfg.get("elevenlabs_api_key", "").strip()
-            if el_key:
-                from elevenlabs import ElevenLabs as _EL
-                el_client = _EL(api_key=el_key)
-                with open(path, "rb") as _af:
-                    _af.name = path.name   # type: ignore — ElevenLabs uses .name for mime detection
-                    result_obj = el_client.speech_to_text.convert(
-                        file=_af,
-                        model_id="scribe_v2",
-                        language_code="eng",
-                    )
-                result = (result_obj.text or "").strip()
-                if params.get("save", True) and result:
-                    out = _output_path(path, "transcript", ".txt")
-                    out.write_text(result, encoding="utf-8")
-                    return f"Transcription saved: {out.name}\n\nPreview: {result[:300]}"
-                return result or "No speech detected in audio."
-        except Exception as e:
-            print(f"[FileProcessor] ElevenLabs transcription failed: {e}")
-
-        # Fallback: Google STT via SpeechRecognition
-        try:
-            import speech_recognition as _sr
-            _rec = _sr.Recognizer()
-            with _sr.AudioFile(str(path)) as source:
-                audio_data = _rec.record(source)
-            result = _rec.recognize_google(audio_data)
+            model   = _gemini_client()
+            content = path.read_bytes()
+            mime    = {
+                "mp3": "audio/mp3", "wav": "audio/wav",
+                "ogg": "audio/ogg", "m4a": "audio/mp4",
+                "aac": "audio/aac", "flac": "audio/flac",
+            }.get(path.suffix.lstrip(".").lower(), "audio/mpeg")
+            response = model.generate_content([
+                "Transcribe all speech in this audio file accurately.",
+                {"mime_type": mime, "data": content}
+            ])
+            result = response.text.strip()
             if params.get("save", True):
                 out = _output_path(path, "transcript", ".txt")
                 out.write_text(result, encoding="utf-8")
                 return f"Transcription saved: {out.name}\n\nPreview: {result[:300]}"
             return result
         except Exception as e:
-            return f"Audio transcription failed: {e}"
+            return f"Transcription failed: {e}"
 
     if action == "convert":
         fmt = params.get("format", "mp3").lstrip(".")
@@ -809,24 +732,12 @@ def _process_archive(path: Path, action: str, params: dict, speak=None) -> str:
         dest = Path(params.get("destination", str(path.parent / path.stem)))
         dest.mkdir(parents=True, exist_ok=True)
         try:
-            import zipfile, tarfile
-            ext = path.suffix.lower()
-            if ext == ".zip":
-                with zipfile.ZipFile(path) as z:
-                    z.extractall(dest)
-                    count = len(z.namelist())
-            elif ext in (".tar", ".gz", ".bz2", ".xz"):
-                with tarfile.open(path) as t:
-                    t.extractall(dest)
-                    count = len(t.getnames())
-            else:
-                return f"Unsupported archive format: {ext}"
-            return f"Extracted {count} files to: {dest}"
+            shutil.unpack_archive(path, dest)
+            return f"Extracted to: {dest}"
         except Exception as e:
             return f"Extract failed: {e}"
 
     return f"Unknown archive action: '{action}'. Try: list, extract"
-
 
 def _process_pptx(path: Path, action: str, params: dict, speak=None) -> str:
     action = action or "summarize"
@@ -853,7 +764,7 @@ def _process_pptx(path: Path, action: str, params: dict, speak=None) -> str:
             out.write_text(text, encoding="utf-8")
             return f"Text extracted. Saved: {out.name}"
         try:
-            model    = _claude_client()
+            model    = _gemini_client()
             prompt   = f"{'Summarize' if action == 'summarize' else 'Analyze'} this presentation:\n{text[:30000]}"
             response = model.generate_content(prompt)
             return response.text.strip()
@@ -886,7 +797,7 @@ def file_processor(parameters: dict, player=None, speak=None) -> str:
     if file_type == "unknown":
         try:
             content = path.read_text(encoding="utf-8", errors="ignore")[:10000]
-            model   = _claude_client()
+            model   = _gemini_client()
             prompt  = f"File: {path.name}\nContent preview:\n{content}\n\nTask: {action or instruction or 'Describe what this file contains and what can be done with it.'}"
             response = model.generate_content(prompt)
             return response.text.strip()
@@ -901,7 +812,7 @@ def file_processor(parameters: dict, player=None, speak=None) -> str:
         "csv":     lambda p, a, pm, s: _process_data(p, "csv",   a, pm, s),
         "excel":   lambda p, a, pm, s: _process_data(p, "excel", a, pm, s),
         "json":    _process_json,
-        "xml":     lambda p, a, pm, s: _process_xml(p, a, pm, s),
+        "xml":     lambda p, a, pm, s: _process_json(p, a, pm, s),  
         "code":    _process_code,
         "audio":   _process_audio,
         "video":   _process_video,

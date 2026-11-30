@@ -55,16 +55,16 @@ def _parse_date(raw: str) -> str:
     for key, val in relative.items():
         if key in lower:
             return val.strftime("%Y-%m-%d")
-
+# replace the try/except genai block with:
     try:
-        from claude_client import generate as _gen
-        result = _gen(
+        from or_client import client
+        result = client.chat(
             f"Today is {today.strftime('%Y-%m-%d')}. "
             f"Convert this date expression to YYYY-MM-DD: '{raw}'. "
             f"Return ONLY the date string, nothing else.",
-            system="You are a date converter. Return only the YYYY-MM-DD string.",
-            model="claude-3-5-haiku-20241022",
-        ).strip()
+            system="You are a date converter. Return only the YYYY-MM-DD string."
+        )
+        result = result.strip()
         if re.match(r"\d{4}-\d{2}-\d{2}", result):
             return result
     except Exception as e:
@@ -137,13 +137,13 @@ def _search_flights_browser(
 
     raw = browser_control({"action": "get_text"})
     return (raw or ""), url
-def _parse_flights_with_claude(
+def _parse_flights_with_gemini(
     raw_text:    str,
     origin:      str,
     destination: str,
     date:        str,
 ) -> list[dict]:
-    from claude_client import generate_json as _gen_json
+    from or_client import client
 
     prompt = (
         f"Extract flight options from {origin} to {destination} on {date} "
@@ -153,8 +153,9 @@ def _parse_flights_with_claude(
         f'"duration":"Xh Ym","stops":0,"price":"...","currency":"USD"}}]\n'
         f"If no flights found, return: []"
     )
+
     try:
-        result = _gen_json(prompt)
+        result = client.chat_json(prompt, system="Return only valid JSON. No extra text.")
         return result if isinstance(result, list) else []
     except Exception as e:
         print(f"[FlightFinder] ⚠️ parse failed: {e}")
@@ -318,7 +319,7 @@ def flight_finder(parameters: dict, player=None, speak=None) -> str:
         if speak:
             speak("Analysing the results now, sir.")
 
-        flights = _parse_flights_with_claude(raw_text, origin, destination, date)
+        flights = _parse_flights_with_gemini(raw_text, origin, destination, date)
         spoken  = _format_spoken(flights, origin, destination, date)
 
         if speak:

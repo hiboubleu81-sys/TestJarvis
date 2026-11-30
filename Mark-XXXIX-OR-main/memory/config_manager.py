@@ -22,7 +22,7 @@ def config_exists() -> bool:
     return CONFIG_FILE.exists()
 
 
-def save_api_keys(claude_api_key: str) -> None:
+def save_api_keys(gemini_api_key: str) -> None:
     ensure_config_dir()
 
     data: dict = {}
@@ -32,7 +32,7 @@ def save_api_keys(claude_api_key: str) -> None:
         except Exception:
             data = {}
 
-    data["claude_api_key"] = claude_api_key.strip()
+    data["gemini_api_key"] = gemini_api_key.strip()
 
     CONFIG_FILE.write_text(
         json.dumps(data, indent=2),
@@ -50,11 +50,10 @@ def load_api_keys() -> dict:
         return {}
 
 
-def get_claude_key() -> str | None:
-    return load_api_keys().get("claude_api_key")
+def get_gemini_key() -> str | None:
+    return load_api_keys().get("gemini_api_key")
 
 
 def is_configured() -> bool:
-    data = load_api_keys()
-    claude = data.get("claude_api_key", "")
-    return bool(claude and len(claude) > 15)
+    key = get_gemini_key()
+    return bool(key and len(key) > 15)

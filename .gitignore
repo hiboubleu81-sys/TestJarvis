@@ -27,3 +27,21 @@ dist/
 
 # IDE
 .vscode/settings.json
+
+# Secrets supplémentaires
+*.env
+.env
+**/.env
+**/*.env
+
+# Données personnelles de l'utilisateur
+/Mark-XXXIX-OR-main/personal/emploi_du_temps.md
+/Mark-XXXIX-OR-main/personal/personal_profile.md
+/Mark-XXXIX-OR-main/personal/personal/
+
+# Mémoire personnelle de Jarvis
+/Mark-XXXIX-OR-main/memory/long_term.json
+
+
+# Fichiers de test générés par Jarvis
+Mark-XXXIX-OR-main/documents/MonDocument.txt
