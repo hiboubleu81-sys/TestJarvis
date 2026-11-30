@@ -856,7 +856,7 @@ class _DropCanvas(QWidget):
 
 
 class SetupOverlay(QWidget):
-    done = pyqtSignal(str, str, str, str)  # claude, os, el_key, el_voice
+    done = pyqtSignal(str, str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -895,11 +895,11 @@ class SetupOverlay(QWidget):
         sep.setStyleSheet(f"color: {C.BORDER};"); layout.addWidget(sep)
         layout.addSpacing(4)
 
-        layout.addWidget(_lbl("CLAUDE OR NVIDIA API KEY", 8, color=C.TEXT_DIM,
+        layout.addWidget(_lbl("GEMINI API KEY", 8, color=C.TEXT_DIM,
                                align=Qt.AlignmentFlag.AlignLeft))
         self._key_input = QLineEdit()
         self._key_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self._key_input.setPlaceholderText("sk-ant-… or nvapi-…")
+        self._key_input.setPlaceholderText("AIza…")
         self._key_input.setFont(QFont("Courier New", 10))
         self._key_input.setFixedHeight(32)
         self._key_input.setStyleSheet(f"""
@@ -910,39 +910,23 @@ class SetupOverlay(QWidget):
             QLineEdit:focus {{ border: 1px solid {C.PRI}; }}
         """)
         layout.addWidget(self._key_input)
-
         layout.addSpacing(8)
 
-        layout.addWidget(_lbl("ELEVENLABS API KEY  (optional)", 8, color=C.TEXT_DIM,
+        layout.addWidget(_lbl("OPENROUTER API KEY", 8, color=C.TEXT_DIM,
                        align=Qt.AlignmentFlag.AlignLeft))
-        self._el_key_input = QLineEdit()
-        self._el_key_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self._el_key_input.setPlaceholderText("sk_…  (leave blank to skip)")
-        self._el_key_input.setFont(QFont("Courier New", 10))
-        self._el_key_input.setFixedHeight(32)
-        self._el_key_input.setStyleSheet(f"""
+        self._or_input = QLineEdit()
+        self._or_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self._or_input.setPlaceholderText("sk-or-…")
+        self._or_input.setFont(QFont("Courier New", 10))
+        self._or_input.setFixedHeight(32)
+        self._or_input.setStyleSheet(f"""
             QLineEdit {{
                 background: #000d12; color: {C.TEXT};
                 border: 1px solid {C.BORDER}; border-radius: 3px; padding: 4px 8px;
             }}
-            QLineEdit:focus {{ border: 1px solid {C.ACC}; }}
+            QLineEdit:focus {{ border: 1px solid {C.ACC2}; }}
         """)
-        layout.addWidget(self._el_key_input)
-
-        layout.addWidget(_lbl("ELEVENLABS VOICE ID  (optional)", 8, color=C.TEXT_DIM,
-                       align=Qt.AlignmentFlag.AlignLeft))
-        self._el_voice_input = QLineEdit()
-        self._el_voice_input.setPlaceholderText("e.g. kPzsL2i3teMYv0FxEYQ6")
-        self._el_voice_input.setFont(QFont("Courier New", 10))
-        self._el_voice_input.setFixedHeight(32)
-        self._el_voice_input.setStyleSheet(f"""
-            QLineEdit {{
-                background: #000d12; color: {C.TEXT};
-                border: 1px solid {C.BORDER}; border-radius: 3px; padding: 4px 8px;
-            }}
-            QLineEdit:focus {{ border: 1px solid {C.ACC}; }}
-        """)
-        layout.addWidget(self._el_voice_input)
+        layout.addWidget(self._or_input)
 
         layout.addSpacing(12)
 
@@ -1008,16 +992,21 @@ class SetupOverlay(QWidget):
                 """)
 
     def _submit(self):
-        key    = self._key_input.text().strip()
-        el_key = self._el_key_input.text().strip()
-        el_voice = self._el_voice_input.text().strip()
+        key = self._key_input.text().strip()
+        or_key = self._or_input.text().strip()
         if not key:
             self._key_input.setStyleSheet(
                 self._key_input.styleSheet() +
                 f" QLineEdit {{ border: 1px solid {C.RED}; }}"
             )
             return
-        self.done.emit(key, self._sel_os, el_key, el_voice)
+        if not or_key:
+            self._or_input.setStyleSheet(
+                self._or_input.styleSheet() +
+                f" QLineEdit {{ border: 1px solid {C.RED}; }}"
+            )
+            return
+        self.done.emit(key, or_key, self._sel_os)
 
 
 class MainWindow(QMainWindow):
@@ -1028,20 +1017,12 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("J.A.R.V.I.S — MARK XXXIX")
         self.setMinimumSize(_MIN_W, _MIN_H)
+        self.resize(_DEFAULT_W, _DEFAULT_H)
 
-        # ── Position: top-center of primary screen ─────────────────────────
-        screen     = QApplication.primaryScreen().availableGeometry()
-        win_w      = min(1100, screen.width() - 40)   # wide but never wider than screen
-        win_h      = min(680,  screen.height() - 60)   # tall enough for all panels
-        pos_x      = (screen.width()  - win_w) // 2    # horizontally centered
-        pos_y      = 0                                  # pinned to top of screen
-        self.resize(win_w, win_h)
-        self.move(pos_x, pos_y)
-
-        # Stay on top so user can always see JARVIS while working
-        self.setWindowFlags(
-            self.windowFlags()
-            | Qt.WindowType.WindowStaysOnTopHint
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.move(
+            (screen.width()  - _DEFAULT_W) // 2,
+            (screen.height() - _DEFAULT_H) // 2,
         )
 
         self.on_text_command  = None
@@ -1055,8 +1036,7 @@ class MainWindow(QMainWindow):
         root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        self._header_widget = self._build_header()
-        root.addWidget(self._header_widget)
+        root.addWidget(self._build_header())
 
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
@@ -1073,8 +1053,7 @@ class MainWindow(QMainWindow):
         body.addWidget(self._right_panel, stretch=0)
 
         root.addLayout(body, stretch=1)
-        self._footer_widget = self._build_footer()
-        root.addWidget(self._footer_widget)
+        root.addWidget(self._build_footer())
 
         self._clock_tmr = QTimer(self)
         self._clock_tmr.timeout.connect(self._tick_clock)
@@ -1099,8 +1078,6 @@ class MainWindow(QMainWindow):
         sc_mute.activated.connect(self._toggle_mute)
         sc_full = QShortcut(QKeySequence("F11"), self)
         sc_full.activated.connect(self._toggle_fullscreen)
-        sc_pin = QShortcut(QKeySequence("F12"), self)
-        sc_pin.activated.connect(self._toggle_ontop)
 
     def _toggle_fullscreen(self):
         if self.isFullScreen():
@@ -1111,7 +1088,7 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if self._overlay and self._overlay.isVisible():
-            ow, oh = 460, 560
+            ow, oh = 460, 390
             cw = self.centralWidget()
             self._overlay.setGeometry(
                 (cw.width()  - ow) // 2,
@@ -1212,187 +1189,7 @@ class MainWindow(QMainWindow):
         self._date_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
         right_col.addWidget(self._date_lbl)
         lay.addLayout(right_col)
-
-        # ── Pin (always-on-top) toggle button ─────────────────────────────
-        self._pin_btn = QPushButton("📌")
-        self._pin_btn.setFixedSize(28, 28)
-        self._pin_btn.setToolTip("Toggle always-on-top (F12)")
-        self._pin_btn.setFont(QFont("Segoe UI Emoji", 12))
-        self._pin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._pin_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: {C.PRI_GHO};
-                border: 1px solid {C.PRI};
-                border-radius: 4px;
-                color: {C.PRI};
-            }}
-            QPushButton:hover {{ background: {C.BORDER_B}; }}
-        """)
-        self._pin_btn.clicked.connect(self._toggle_ontop)
-        self._ontop = False   # starts in full mode; first pin click → compact
-        lay.addSpacing(8)
-        lay.addWidget(self._pin_btn)
-
         return w
-
-    def _toggle_ontop(self):
-        """
-        Pin   → compact mode: circular orb window, frameless, top-center, always-on-top.
-        Unpin → full mode: restores EXACTLY the geometry and state from before pinning.
-        """
-        self._ontop = not self._ontop
-        screen = QApplication.primaryScreen().availableGeometry()
-
-        if self._ontop:
-            # ── Save current state before going compact ───────────────────
-            # Capture everything needed to restore after unpin
-            self._pre_pin_geometry   = self.geometry()
-            self._pre_pin_flags      = self.windowFlags()
-            self._pre_pin_maximized  = self.isMaximized()
-            self._pre_pin_fullscreen = self.isFullScreen()
-
-            # ── COMPACT MODE — circular orb ───────────────────────────────
-            self._left_panel.hide()
-            self._right_panel.hide()
-            self._footer_widget.hide()
-            self._header_widget.hide()
-
-            orb_size = 220
-            x = (screen.width() - orb_size) // 2
-            y = 4
-
-            self.setWindowFlags(
-                Qt.WindowType.WindowStaysOnTopHint
-                | Qt.WindowType.FramelessWindowHint
-                | Qt.WindowType.Tool
-            )
-            self.setMinimumSize(orb_size, orb_size)
-            self.setMaximumSize(orb_size, orb_size)
-            self.setGeometry(x, y, orb_size, orb_size)
-            self.show()
-
-            # Apply circular mask to centralWidget only
-            from PyQt6.QtGui import QRegion
-            circle_region = QRegion(0, 0, orb_size, orb_size, QRegion.RegionType.Ellipse)
-            self.centralWidget().setMask(circle_region)
-
-            # Make orb fill the whole circular window
-            self.hud.setMinimumSize(orb_size, orb_size)
-            self.hud.setMaximumSize(orb_size, orb_size)
-
-            # ✕ button — parented to main window, centered at top of circle
-            self._pin_btn.setParent(self)
-            btn_size = 32
-            self._pin_btn.setFixedSize(btn_size, btn_size)
-            self._pin_btn.move((orb_size - btn_size) // 2, 6)
-            self._pin_btn.raise_()
-            self._pin_btn.show()
-            self._pin_btn.setText("✕")
-            self._pin_btn.setToolTip("Click to expand full UI")
-            self._pin_btn.setStyleSheet("""
-                QPushButton {
-                    background: rgba(200,40,40,230);
-                    border: 2px solid rgba(255,120,120,200);
-                    border-radius: 16px;
-                    color: white;
-                    font-weight: bold;
-                    font-size: 13px;
-                }
-                QPushButton:hover { background: rgba(255,60,60,255); }
-            """)
-
-        else:
-            # ── FULL MODE — restore exactly what was there before pinning ─
-
-            # 1. Restore orb constraints
-            self.hud.setMinimumSize(300, 300)
-            self.hud.setMaximumSize(16777215, 16777215)
-
-            # 2. Clear the circular mask from centralWidget
-            self.centralWidget().clearMask()
-            self.clearMask()
-
-            # 3. Re-parent pin button back into header layout
-            self._pin_btn.setParent(self._header_widget)
-            self._pin_btn.setFixedSize(28, 28)
-            self._pin_btn.setText("📌")
-            self._pin_btn.setToolTip("Compact mode (orb only)")
-            self._pin_btn.setStyleSheet(f"""
-                QPushButton {{
-                    background: {C.PRI_GHO};
-                    border: 1px solid {C.PRI};
-                    border-radius: 4px;
-                    color: {C.PRI};
-                }}
-                QPushButton:hover {{ background: {C.BORDER_B}; }}
-            """)
-            hdr_lay = self._header_widget.layout()
-            for i in range(hdr_lay.count() - 1, -1, -1):
-                item = hdr_lay.itemAt(i)
-                if item and item.widget() is self._pin_btn:
-                    hdr_lay.removeItem(item)
-                    break
-            hdr_lay.addSpacing(8)
-            hdr_lay.addWidget(self._pin_btn)
-            self._pin_btn.show()
-
-            # 4. Restore window flags — use saved pre-pin flags if available,
-            #    otherwise fall back to the standard full-mode flag set
-            restore_flags = getattr(self, "_pre_pin_flags", None)
-            if restore_flags is not None:
-                # Ensure always-on-top and proper frame hints are present
-                restore_flags = (
-                    restore_flags
-                    | Qt.WindowType.Window
-                    | Qt.WindowType.WindowTitleHint
-                    | Qt.WindowType.WindowSystemMenuHint
-                    | Qt.WindowType.WindowMinMaxButtonsHint
-                    | Qt.WindowType.WindowCloseButtonHint
-                    | Qt.WindowType.WindowStaysOnTopHint
-                )
-                # Remove compact-mode-only flags
-                restore_flags &= ~Qt.WindowType.FramelessWindowHint
-                restore_flags &= ~Qt.WindowType.Tool
-            else:
-                restore_flags = (
-                    Qt.WindowType.Window
-                    | Qt.WindowType.WindowTitleHint
-                    | Qt.WindowType.WindowSystemMenuHint
-                    | Qt.WindowType.WindowMinMaxButtonsHint
-                    | Qt.WindowType.WindowCloseButtonHint
-                    | Qt.WindowType.WindowStaysOnTopHint
-                )
-
-            self.setWindowFlags(restore_flags)
-            self.setWindowTitle("J.A.R.V.I.S — MARK XXXIX")
-            self.setMinimumSize(_MIN_W, _MIN_H)
-            self.setMaximumSize(16777215, 16777215)
-
-            # 5. Restore geometry — use saved pre-pin geometry if available
-            saved_geo = getattr(self, "_pre_pin_geometry", None)
-            if saved_geo is not None and saved_geo.width() >= _MIN_W and saved_geo.height() >= _MIN_H:
-                self.setGeometry(saved_geo)
-            else:
-                # Default: centered, standard size
-                win_w = min(1100, screen.width()  - 40)
-                win_h = min(680,  screen.height() - 60)
-                x     = (screen.width() - win_w) // 2
-                self.setGeometry(x, 0, win_w, win_h)
-
-            # 6. Show and bring to front
-            self.show()
-            if getattr(self, "_pre_pin_maximized", False):
-                self.showMaximized()
-            elif getattr(self, "_pre_pin_fullscreen", False):
-                self.showFullScreen()
-            self.activateWindow()
-            self.raise_()
-
-            # 7. Restore panels AFTER show
-            self._left_panel.show()
-            self._right_panel.show()
-            self._footer_widget.show()
-            self._header_widget.show()
 
     def _tick_clock(self):
         self._clock_lbl.setText(time.strftime("%H:%M:%S"))
@@ -1577,7 +1374,7 @@ class MainWindow(QMainWindow):
 
         lay.addWidget(_fl("[F4] Mute  ·  [F11] Fullscreen"))
         lay.addStretch()
-        lay.addWidget(_fl("MARK XXXIX  ·  CLASSIFIED"))
+        lay.addWidget(_fl("FatihMakes Industries  ·  MARK XXXIX  ·  CLASSIFIED"))
         lay.addStretch()
         lay.addWidget(_fl("© STARK INDUSTRIES", C.PRI_DIM))
         return w
@@ -1645,16 +1442,16 @@ class MainWindow(QMainWindow):
         if not API_FILE.exists(): return False
         try:
             d = json.loads(API_FILE.read_text(encoding="utf-8"))
-            # Accept nvidia_api_key OR claude_api_key as the AI key
-            has_ai_key = bool(d.get("nvidia_api_key")) or bool(d.get("claude_api_key"))
-            return has_ai_key and bool(d.get("os_system"))
+            return (bool(d.get("gemini_api_key")) and
+                    bool(d.get("openrouter_api_key")) and
+                    bool(d.get("os_system")))
         except Exception:
             return False
 
     def _show_setup(self):
         ov = SetupOverlay(self.centralWidget())
         cw = self.centralWidget()
-        ow, oh = 460, 560
+        ow, oh = 460, 430
         ov.setGeometry(
             (cw.width()  - ow) // 2,
             (cw.height() - oh) // 2,
@@ -1664,23 +1461,17 @@ class MainWindow(QMainWindow):
         ov.show()
         self._overlay = ov
 
-    def _on_setup_done(self, key: str, os_name: str, el_key: str = "", el_voice: str = ""):
+    # Change signature:
+    def _on_setup_done(self, key: str, or_key: str, os_name: str):
         os.makedirs(CONFIG_DIR, exist_ok=True)
-        try:
-            data = json.loads(API_FILE.read_text(encoding="utf-8")) if API_FILE.exists() else {}
-        except Exception:
-            data = {}
-        # Auto-detect key type: nvapi- = NVIDIA NIM, otherwise Anthropic Claude
-        if key.startswith("nvapi-"):
-            data["nvidia_api_key"] = key
-        else:
-            data["claude_api_key"] = key
-        data["os_system"] = os_name
-        if el_key:
-            data["elevenlabs_api_key"] = el_key
-        if el_voice:
-            data["elevenlabs_voice_id"] = el_voice
-        API_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+        API_FILE.write_text(
+            json.dumps({
+                "gemini_api_key":    key,
+                "openrouter_api_key": or_key,
+                "os_system":         os_name,
+            }, indent=4),
+            encoding="utf-8",
+        )
         self._ready = True
         if self._overlay:
             self._overlay.hide()
@@ -1699,30 +1490,11 @@ class _RootShim:
 
 class JarvisUI:
     def __init__(self, face_path: str, size=None):
-        os.environ.setdefault("QT_AUTO_SCREEN_SCALE_FACTOR", "1")
-        os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
-
         self._app = QApplication.instance() or QApplication(sys.argv)
         self._app.setStyle("Fusion")
         self._win = MainWindow(face_path)
         self._win.show()
         self.root = _RootShim(self._app)
-
-        # Thread-safe queue for text input from the UI send button
-        import queue as _queue
-        self._text_queue: _queue.Queue = _queue.Queue()
-        self._win.on_text_command = self._text_queue.put
-
-    @property
-    def text_input_ready(self) -> bool:
-        return not self._text_queue.empty()
-
-    def get_text_input(self) -> str:
-        try:
-            return self._text_queue.get_nowait()
-        except Exception:
-            return ""
-
 
     @property
     def muted(self) -> bool:
