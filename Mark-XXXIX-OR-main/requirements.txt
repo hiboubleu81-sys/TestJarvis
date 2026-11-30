@@ -39,3 +39,5 @@ python-pptx
 openpyxl
 pandas
 pdfplumber
+PyPDF2
+pydub
