@@ -9,16 +9,21 @@ if errorlevel 1 (
     exit /b 1
 )
 
-py -3.11 --version >nul 2>nul
-if errorlevel 1 (
-    echo Python 3.11 not found. Install Python 3.11 x64 and retry.
-    pause
-    exit /b 1
-)
-
 if not exist ".venv\Scripts\python.exe" (
-    py -3.11 -m venv .venv
-    if errorlevel 1 goto :error
+    py -3.11 --version >nul 2>nul
+    if not errorlevel 1 (
+        py -3.11 -m venv .venv
+        if errorlevel 1 goto :error
+    ) else (
+        py -3.12 --version >nul 2>nul
+        if errorlevel 1 (
+            echo Python 3.11 or 3.12 not found. Install one of them and retry.
+            pause
+            exit /b 1
+        )
+        py -3.12 -m venv .venv
+        if errorlevel 1 goto :error
+    )
 )
 
 call ".venv\Scripts\activate.bat"
